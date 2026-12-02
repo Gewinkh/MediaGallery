@@ -79,7 +79,9 @@ struct LayoutVorgabe {
     Qt::LayoutDirection ohneRichtung = Qt::LeftToRight;   // Eingaberichtung, gilt fuer Text ohne starkes Zeichen
 };
 // Legt im Arbeitsfaden aus: das Formen ist der teuerste Schritt, und die TextEdit fragt beim Einhaengen nach der Groesse.
-void layoutDocument(RenderedDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort);
+void layoutDocument(QTextDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort);
+void layoutAbschliessen(QTextDocument& doc, const std::atomic<bool>* abort);
+Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirection ohneRichtung);
 
 QRectF codeBoxRect(const RenderedDocument& doc, const CodeBox& box);
 QString codeBoxText(const CodeBox& box);

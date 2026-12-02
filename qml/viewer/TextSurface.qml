@@ -140,7 +140,7 @@ Item {
     }
 
     function save() {
-        if (root._readOnly) return
+        if (root._readOnly || syntax.loading) return
         if (!root.dirty || root.currentPath.length === 0) return
         if (Viewer.writeTextFile(root.currentPath, editor.text))
             root.dirty = false
@@ -150,6 +150,7 @@ Item {
         root.save()                       // beim Verlassen sichern (kein Datenverlust)
         Viewer.dropTextPdfPreview(root._pdfToken)
         root.pdfPreviewPath = ""
+        syntax.cancelLoad()
         editor.text = ""
         root.currentPath = ""
         root.dirty = false
@@ -160,6 +161,7 @@ Item {
     //  Rueckgaengig-Historie endet damit - sie beschriebe einen anderen Text.
     function reloadFromDisk() {
         if (root.currentPath.length === 0 || root.dirty) return
+        syntax.cancelLoad()
         const pos = editor.cursorPosition
         root._loading = true
         editor.text = root._ablageText()
@@ -170,11 +172,17 @@ Item {
 
     //  Leseposition als Zeile fuer die gerenderte Markdown-Ansicht derselben Datei und zurueck.
     function topSourceLine() {
+        if (syntax.loading && root._haltZeile >= 0) return root._haltZeile
         return foldBar.lineOfPosition(editor.positionAt(editor.leftPadding + 1, flick.contentY + editor.topPadding + 8))
     }
     //  Ein frisch gebauter Rohtext bricht kurz danach noch einmal um (Randspalte); bis dahin bleibt die Zeile das Ziel.
     property int _haltZeile: -1
-    Timer { id: zeileHalten; interval: 600; onTriggered: root._haltZeile = -1 }
+    //  Waehrend der Faden noch auslegt, gibt es die Zeile noch nicht: das Ziel bleibt bis nach dem Einhaengen.
+    Timer {
+        id: zeileHalten
+        interval: 600
+        onTriggered: { if (syntax.loading) restart(); else root._haltZeile = -1 }
+    }
     function showSourceLine(line) {
         root._haltZeile = line
         zeileHalten.restart()
@@ -218,10 +226,28 @@ Item {
         root.rawView = false
         root._readOnly = source.length > 0
                          && (Viewer.textFileTruncated(source) || root.isStorage)
-        editor.text = root._ablageText()
+        //  Gewoehnliche Dateien liest, faerbt und legt `syntax` im Faden aus; die eigenen Ablagen sind klein und binaer.
+        if (source.length > 0 && !root.isStorage) {
+            editor.text = ""
+            syntax.loadFile(source)
+        } else {
+            syntax.cancelLoad()
+            editor.text = root._ablageText()
+        }
         editor.cursorPosition = 0
         root.dirty = false
         root._loading = false
+    }
+    Connections {
+        target: syntax
+        function onLoaded() {
+            root._loading = true
+            syntax.adoptLoaded()
+            editor.cursorPosition = 0
+            root.dirty = false
+            root._loading = false
+            if (root._haltZeile >= 0) root._zeigeZeile(root._haltZeile)
+        }
     }
 
     Rectangle { anchors.fill: parent; color: Editor.background }
@@ -294,6 +320,7 @@ Item {
         z: 2
 
         document: editor.textDocument
+        reservedLines: syntax.lineHint
         problems: probleme
         problemColor: Qt.rgba(0.89, 0.38, 0.38, 1.0)
         contentY: flick.contentY
@@ -368,7 +395,7 @@ Item {
     TextFoldBar {
         id: foldBar
         objectName: "textFoldBar"
-        visible: Editor.folding && Editor.lineNumbers && hasRegions
+        visible: Editor.folding && Editor.lineNumbers && (hasRegions || syntax.foldHint)
         anchors { left: gutter.right; top: parent.top; topMargin: root.topInset
                   bottom: statusBar.top }
         width: visible ? requiredWidth : 0
@@ -525,7 +552,7 @@ Item {
         TextArea {
             id: editor
             objectName: "textEditorArea"
-            readOnly: root._readOnly
+            readOnly: root._readOnly || syntax.loading
             selectByMouse: true
             width: root._wrap ? flick.width : Math.max(implicitWidth, flick.width)
             height: Math.max(root._textHoehe, flick.height)

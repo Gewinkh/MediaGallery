@@ -21,10 +21,18 @@ QTextDocument* TextGutter::doc() const {
 
 void TextGutter::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
+    if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
     if (QTextDocument* alt = doc())
         disconnect(alt, nullptr, this, nullptr);
 
     m_quickDoc = d;
+    //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
+    if (d)
+        connect(d, &QQuickTextDocument::textDocumentChanged, this, [this, d] {
+            disconnect(d, nullptr, this, nullptr);
+            m_quickDoc = nullptr;
+            setDocument(d);
+        });
 
     if (QTextDocument* neu = doc()) {
         connect(neu, &QTextDocument::contentsChanged, this, [this] {
@@ -105,8 +113,14 @@ int TextGutter::cursorColumn() const {
     return m_cursorPosition - b.position() + 1;
 }
 
+void TextGutter::setReservedLines(int n) {
+    if (n == m_reservedLines) return;
+    m_reservedLines = n;
+    breiteNeuRechnen();
+}
+
 void TextGutter::breiteNeuRechnen() {
-    const int zeilen = qMax(1, lineCount());
+    const int zeilen = qMax(qMax(1, lineCount()), m_reservedLines);
     if (zeilen == m_letzteZeilenzahl && m_requiredWidth > 0)
         return;
     m_letzteZeilenzahl = zeilen;

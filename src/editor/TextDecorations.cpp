@@ -40,8 +40,16 @@ QTextDocument* TextDecorations::doc() const {
 
 void TextDecorations::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
+    if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
     if (QTextDocument* alt = doc()) disconnect(alt, nullptr, this, nullptr);
     m_quickDoc = d;
+    //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
+    if (d)
+        connect(d, &QQuickTextDocument::textDocumentChanged, this, [this, d] {
+            disconnect(d, nullptr, this, nullptr);
+            m_quickDoc = nullptr;
+            setDocument(d);
+        });
     if (QTextDocument* neu = doc()) {
         connect(neu, &QTextDocument::contentsChanged, this, [this] {
             //  `trefferBereicheNeu` laeuft hier NICHT mit: es durchsucht die

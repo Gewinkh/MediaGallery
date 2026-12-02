@@ -50,12 +50,20 @@ qreal TextFoldBar::requiredWidth() const {
 
 void TextFoldBar::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
+    if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
     if (QTextDocument* alt = doc()) {
         disconnect(alt, nullptr, this, nullptr);
         //  Die Lage ist ein eigenes Objekt - der `disconnect` oben erreicht sie nicht.
         if (auto* lay = alt->documentLayout()) disconnect(lay, nullptr, this, nullptr);
     }
     m_quickDoc = d;
+    //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
+    if (d)
+        connect(d, &QQuickTextDocument::textDocumentChanged, this, [this, d] {
+            disconnect(d, nullptr, this, nullptr);
+            m_quickDoc = nullptr;
+            setDocument(d);
+        });
     m_gefaltet.clear();
     m_hatBereiche = false;
 
@@ -147,7 +155,14 @@ void TextFoldBar::setMarkerColor(const QColor& c) {
 void TextFoldBar::neuErfassen() {
     m_timer.stop();
     const QList<FoldRegion> alt = m_bereiche;
-    m_bereiche = scanFolds(doc(), languageForPath(m_path), m_tabWidth);
+    const LanguageDef& def = languageForPath(m_path);
+    //  Ein im Faden geladenes Dokument bringt die Bereiche mit; einmal genommen, gilt danach wieder der eigene Lauf.
+    QTextDocument* d = doc();
+    const QVariant v = d ? d->property(kFoldVorrat) : QVariant();
+    if (v.isValid()) d->setProperty(kFoldVorrat, QVariant());
+    const FoldVorrat vorrat = v.value<FoldVorrat>();
+    m_bereiche = v.isValid() && vorrat.sprache == def.id && vorrat.tab == m_tabWidth ? vorrat.bereiche
+                                                                                     : scanFolds(d, def, m_tabWidth);
 
     if (!m_gefaltet.isEmpty()) {
         QSet<int> gueltig;

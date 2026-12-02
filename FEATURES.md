@@ -76,6 +76,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 
 ## Text Editor
 - **Saves by itself**: when you leave the file, switch to another, and at an adjustable interval. `Ctrl+S` works too; a dot in the status bar shows unsaved changes
+- **Large files open without freezing**: reading, colouring and line layout happen in the background, so the window stays responsive; a 20,000-line file appears after about a second, the first key responds at once, and closing it while it loads does not wait
 - **Syntax colouring for 28 languages**, including C/C++, Python, Java, JavaScript/TypeScript, C#, Go, Rust, PHP, Swift, Kotlin, shell, Ruby, Lua, CMake, YAML, SQL, HTML/XML, CSS, JSON, INI/TOML, QML, assembly (`.s`, `.asm`, `.inc`) and Markdown. HTML also colours the CSS and JavaScript inside it
 - **Folding**: collapse functions, blocks, sections or headings from a bar next to the line numbers; in C-style code also each branch of an `#if`. The file itself is not changed
 - **Find and replace** (`Ctrl+F`): hit counter, match case, whole words, all hits highlighted; each match is shown near the top of the view, three lines below the edge; *Replace all* is one undo step

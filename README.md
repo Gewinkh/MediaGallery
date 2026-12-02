@@ -137,9 +137,7 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Change**: **Settings**: Audio presets, saved folders and spell-check options now follow the redesigned settings layout.
-- **Change**: **HTML**: HTML files now always use the built-in renderer, opening about five times faster. Qt WebEngine and its helper processes are no longer required.
-- **New**: **Text editor**: `Ctrl+R` switches HTML and Markdown files between source and rendered views. The overview button now has clearer labels and a new position.
+- **Improvement**: **Text editor**: Large text and code files now open without freezing the interface. Typing responds immediately, and files can be closed while loading without waiting.
 
 ---
 

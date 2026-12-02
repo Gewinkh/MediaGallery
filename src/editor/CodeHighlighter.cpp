@@ -1,25 +1,81 @@
 #include "editor/CodeHighlighter.h"
 
+#include "core/PathUtils.h"
 #include "core/SearchPattern.h"
+#include "core/TextEncoding.h"
 
 #include "editor/EditorController.h"
+#include "editor/TextFoldBar.h"
+#include "editor/SyntaxProblems.h"
 #include "editor/LanguageTable.h"
+#include "editor/MarkdownRender.h"
 #include "editor/SyntaxScanner.h"
 
 
 #include <QAbstractTextDocumentLayout>
+#include <QCoreApplication>
+#include <QFile>
+#include <QGuiApplication>
+#include <QInputMethod>
+#include <QQuickItem>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QTextDocument>
 #include <QFontMetricsF>
 #include <QTextBlock>
 #include <QTextCursor>
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 #include <QTextOption>
 
 namespace mg::editor {
 
-Highlighter::Highlighter(QTextDocument* doc)
-    : QSyntaxHighlighter(doc) {
-    m_palette = activeController() ? activeController()->palette()
-                                   : paletteForProfile(EditorProfile::Nightfall);
+namespace {
+constexpr qint64 kMaxBytes = 8LL * 1024 * 1024;   // derselbe Deckel wie `Viewer.readTextFile`
+
+//  Kommt das Ergebnis nie an (Kachel zu), faellt das Dokument hier - im GUI-Faden, dem es dann gehoert.
+struct Geladen {
+    QTextDocument* doc = nullptr;
+    bool ok = false;
+    ~Geladen() {
+        //  Die Zeitgeber des Layouts haengt Qt erst per Nachricht im neuen Faden an; ohne sie stoppte das Loeschen
+        //  sie im falschen Faden.
+        if (doc)
+            if (auto* lay = doc->findChild<QAbstractTextDocumentLayout*>(QString(), Qt::FindDirectChildrenOnly))
+                QCoreApplication::sendPostedEvents(lay, QEvent::MetaCall);
+        delete doc;
+    }
+};
+
+SyntaxPalette aktuellePalette() {
+    return activeController() ? activeController()->palette() : paletteForProfile(EditorProfile::Nightfall);
+}
+
+//  Gehoert der App, nicht der Kachel: ein Pool als Member wartete beim Schliessen auf den laufenden Faden (bis 435 ms).
+QThreadPool* ladePool() {
+    static QPointer<QThreadPool> p;
+    if (!p) {
+        p = new QThreadPool(QCoreApplication::instance());
+        p->setObjectName(QStringLiteral("mgTextLoad"));
+        p->setMaxThreadCount(2);
+        //  Jeder Faden haelt eigene Schriften samt Formungstabellen: sie gehen mit ihm, nicht erst nach Qts 30 s.
+        p->setExpiryTimeout(0);
+    }
+    return p;
+}
+}  // namespace
+
+//  Der Faden erreicht seinen Besitzer nur unter dieser Sperre; der Destruktor kappt sie, statt zu warten.
+struct LadeAnker {
+    std::mutex m;
+    CodeHighlighter* besitzer = nullptr;
+};
+
+Highlighter::Highlighter(QTextDocument* doc, const SyntaxPalette& palette)
+    : QSyntaxHighlighter(doc), m_palette(palette) {
     rebuildFormats();
 }
 
@@ -66,7 +122,8 @@ void Highlighter::highlightBlock(const QString& text) {
     setCurrentBlockState(zustandRaus);
 }
 
-CodeHighlighter::CodeHighlighter(QObject* parent) : QObject(parent) {
+CodeHighlighter::CodeHighlighter(QObject* parent) : QObject(parent), m_anker(std::make_shared<LadeAnker>()) {
+    m_anker->besitzer = this;
     if (EditorController* c = activeController()) {
         connect(c, &EditorController::paletteChanged, this, [this] {
             if (m_highlighter && activeController())
@@ -75,13 +132,183 @@ CodeHighlighter::CodeHighlighter(QObject* parent) : QObject(parent) {
     }
 }
 
-CodeHighlighter::~CodeHighlighter() = default;
+CodeHighlighter::~CodeHighlighter() {
+    if (m_abort) m_abort->store(true);
+    const std::lock_guard<std::mutex> l(m_anker->m);
+    m_anker->besitzer = nullptr;
+}
 
 void CodeHighlighter::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
+    if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
     m_quickDoc = d;
+    if (d) connect(d, &QQuickTextDocument::textDocumentChanged, this, [this] { neuAufbauen(); });
     neuAufbauen();
     emit documentChanged();
+}
+
+void CodeHighlighter::cancelLoad() {
+    if (m_abort) m_abort->store(true);
+    ++m_generation;
+    m_fertig.reset();
+    if (m_lineHint != 0 || m_foldHint) {
+        m_lineHint = 0;
+        m_foldHint = false;
+        emit hintsChanged();
+    }
+    if (m_loading) {
+        m_loading = false;
+        emit loadingChanged();
+    }
+}
+
+void CodeHighlighter::loadFile(const QString& pathOrUrl) {
+    cancelLoad();
+    m_loading = true;
+    emit loadingChanged();
+    //  Erst nach dem laufenden Ereignis: beim Bau der Flaeche kommt `source` vor Dokument und Breite der TextEdit.
+    const int gen = m_generation;
+    QMetaObject::invokeMethod(this, [this, gen, pfad = mg::toLocalPath(pathOrUrl)] {
+        if (gen == m_generation) starten(pfad);
+    }, Qt::QueuedConnection);
+}
+
+//  Das Layout wartet auf die Breite, die die Flaeche NACH den Hinweisen hat; der GUI-Faden legt sie hier ab.
+struct LadeUebergabe {
+    std::mutex m;
+    std::condition_variable cv;
+    std::optional<md::LayoutVorgabe> vorgabe;
+};
+
+void CodeHighlighter::starten(const QString& pfad) {
+    if (!m_quickDoc || !m_quickDoc->textDocument()) {
+        cancelLoad();
+        return;
+    }
+    const QTextDocument* jetzt = m_quickDoc->textDocument();
+    m_abort = std::make_shared<std::atomic<bool>>(false);
+    const int gen = m_generation;
+    auto ueber = std::make_shared<LadeUebergabe>();
+    ladePool()->start(QRunnable::create([anker = m_anker, gen, abort = m_abort, ueber, pfad,
+                                         schrift = jetzt->defaultFont(), rand = jetzt->documentMargin(),
+                                         designMetrik = jetzt->useDesignMetrics(), sprache = m_languageId,
+                                         palette = aktuellePalette(), tab = m_tabWidth, ziel = thread()] {
+        QFile f(pfad);
+        const bool ok = f.open(QIODevice::ReadOnly);
+        const QString text = ok ? mg::decodeUnknownText(f.read(kMaxBytes)) : QString();
+        if (abort->load()) return;
+        //  Zaehlen und Abtasten an einem schlichten Dokument: das echte bekommt sein Layout VOR dem Text. Entstand es erst
+        //  am vollen Dokument, legte Qt beim ersten Tastendruck alle Zeilen neu aus (20.000 Zeilen: 2 s im GUI-Faden).
+        auto roh = std::make_unique<QTextDocument>();
+        roh->setPlainText(text);
+        if (abort->load()) return;
+        const LanguageDef& def = languageForId(sprache);
+        const int zeilen = roh->blockCount();
+        FoldVorrat falt{sprache, tab, scanFolds(roh.get(), def, tab)};
+        const bool falten = !falt.bereiche.isEmpty();
+        //  Beide Durchgaenge liefen sonst beim Anhaengen im GUI-Faden (20.000 Zeilen C++: 25 und 42 ms).
+        ProblemVorrat probleme{sprache, pfad, scanProblems(roh.get(), def, pfad)};
+        {
+            const std::lock_guard<std::mutex> l(anker->m);
+            if (CodeHighlighter* b = anker->besitzer)
+                QMetaObject::invokeMethod(b, [b, gen, ueber, zeilen, falten] {
+                    b->hinweise(gen, ueber, zeilen, falten);
+                }, Qt::QueuedConnection);
+        }
+        {
+            std::unique_lock<std::mutex> l(ueber->m);
+            while (!ueber->vorgabe && !abort->load()) ueber->cv.wait_for(l, std::chrono::milliseconds(20));
+        }
+        if (abort->load()) return;
+        const md::LayoutVorgabe& v = *ueber->vorgabe;
+        QTextOption opt = v.option;
+        opt.setTextDirection(md::inhaltsRichtung(*roh, v.ohneRichtung));
+        roh.reset();
+        auto doc = std::make_unique<QTextDocument>();
+        doc->setDefaultFont(schrift);
+        doc->setDocumentMargin(rand);
+        doc->setUseDesignMetrics(designMetrik);
+        doc->setDefaultTextOption(opt);
+        if (v.width > 0) {
+            doc->setTextWidth(v.width);
+            doc->documentLayout();
+        }
+        //  Vor dem Text angehaengt: so faerbt er beim Einfuegen gleich mit, und das Layout formt nur einmal.
+        auto* faerber = new Highlighter(doc.get(), palette);
+        faerber->setLanguageId(sprache);
+        doc->setPlainText(text);
+        if (abort->load()) return;
+        if (v.width > 0) md::layoutAbschliessen(*doc, abort.get());
+        if (abort->load()) return;
+        doc->setProperty(kFoldVorrat, QVariant::fromValue(std::move(falt)));
+        doc->setProperty(kProblemVorrat, QVariant::fromValue(std::move(probleme)));
+        //  Umziehen nur mit lebendem Besitzer: sonst faellt das Dokument hier, in seinem eigenen Faden. Mit ihm haelt
+        //  es allein die Nachricht; geht er vorher, loescht Qt sie samt Dokument im GUI-Faden.
+        const std::lock_guard<std::mutex> l(anker->m);
+        CodeHighlighter* b = anker->besitzer;
+        if (!b) return;
+        doc->moveToThread(ziel);
+        auto r = std::make_shared<Geladen>();
+        r->doc = doc.release();
+        r->ok = ok;
+        QMetaObject::invokeMethod(b, [b, gen, r = std::move(r)] {
+            b->fertig(gen, std::exchange(r->doc, nullptr), r->ok);
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void CodeHighlighter::hinweise(int generation, const std::shared_ptr<LadeUebergabe>& ueber, int zeilen, bool falten) {
+    if (generation != m_generation) return;
+    if (zeilen != m_lineHint || falten != m_foldHint) {
+        m_lineHint = zeilen;
+        m_foldHint = falten;
+        emit hintsChanged();
+    }
+    //  Anker und Bindungen ziehen sofort nach, Layouts der Flaeche erst beim Polieren: erst danach steht die Breite.
+    QMetaObject::invokeMethod(this, [this, generation, ueber] {
+        if (generation != m_generation || !m_quickDoc || !m_quickDoc->textDocument()) return;
+        const QTextDocument* jetzt = m_quickDoc->textDocument();
+        //  Alles, was die TextEdit am Dokument einstellt: weicht davon etwas ab, legt sie beim Einhaengen neu aus.
+        md::LayoutVorgabe v;
+        v.width = jetzt->textWidth();
+        if (const auto* edit = qobject_cast<QQuickItem*>(m_quickDoc->parent()); edit && v.width <= 0)
+            v.width = edit->width() - edit->property("leftPadding").toReal() - edit->property("rightPadding").toReal();
+        v.option = jetzt->defaultTextOption();
+        v.ohneRichtung = QGuiApplication::inputMethod()->inputDirection();
+        {
+            const std::lock_guard<std::mutex> l(ueber->m);
+            ueber->vorgabe = v;
+        }
+        ueber->cv.notify_one();
+    }, Qt::QueuedConnection);
+}
+
+void CodeHighlighter::fertig(int generation, QTextDocument* doc, bool ok) {
+    std::unique_ptr<QTextDocument> halter(doc);
+    if (generation != m_generation) return;
+    m_fertig = std::move(halter);
+    m_loading = false;
+    emit loadingChanged();
+    emit loaded(ok);
+}
+
+bool CodeHighlighter::adoptLoaded() {
+    if (!m_fertig || !m_quickDoc) return false;
+    QTextDocument* neu = m_fertig.release();
+    auto* edit = qobject_cast<QQuickItem*>(m_quickDoc->parent());
+    neu->setParent(edit);
+    QPointer<QTextDocument> alt = m_eingehaengt;
+    m_eingehaengt = neu;
+    m_quickDoc->setTextDocument(neu);
+    delete alt.data();
+    if (m_lineHint != 0 || m_foldHint) {
+        m_lineHint = 0;
+        m_foldHint = false;
+        emit hintsChanged();
+    }
+    //  Qt beobachtet das Sichtfenster nur nach `setText`; ohne das Flag baute die TextEdit Knoten fuer das ganze Dokument.
+    if (edit) edit->setFlag(QQuickItem::ItemObservesViewport);
+    return true;
 }
 
 void CodeHighlighter::setPath(const QString& p) {
@@ -105,7 +332,9 @@ void CodeHighlighter::neuAufbauen() {
     QTextDocument* doc = m_quickDoc->textDocument();
     if (!doc) return;
 
-    m_highlighter = new Highlighter(doc);
+    //  Ein im Faden geladenes Dokument bringt seinen Faerber schon mit; ein neuer faerbte alles noch einmal im GUI-Faden.
+    m_highlighter = doc->findChild<Highlighter*>(QString(), Qt::FindDirectChildrenOnly);
+    if (!m_highlighter) m_highlighter = new Highlighter(doc, aktuellePalette());
     m_highlighter->setLanguageId(m_languageId);
     tabBreiteAnwenden();
 

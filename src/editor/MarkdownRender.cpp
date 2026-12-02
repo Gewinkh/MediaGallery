@@ -805,12 +805,16 @@ Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirectio
     return ohneRichtung;
 }
 
-void layoutDocument(RenderedDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort) {
+void layoutDocument(QTextDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort) {
     if (vorgabe.width <= 0) return;
     QTextOption opt = vorgabe.option;
     opt.setTextDirection(inhaltsRichtung(doc, vorgabe.ohneRichtung));
     doc.setDefaultTextOption(opt);
     doc.setTextWidth(vorgabe.width);
+    layoutAbschliessen(doc, abort);
+}
+
+void layoutAbschliessen(QTextDocument& doc, const std::atomic<bool>* abort) {
     QAbstractTextDocumentLayout* lay = doc.documentLayout();
     //  In Stuecken statt `documentSize` auf einmal: Qt legt nur bis zum gefragten Block aus, so bleibt ein Abbruch moeglich.
     constexpr int kBloeckeJeSchritt = 256;

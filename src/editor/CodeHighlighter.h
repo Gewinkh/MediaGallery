@@ -3,6 +3,7 @@
 #include "editor/SyntaxPalette.h"
 
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QSyntaxHighlighter>
 #include <QVariantMap>
@@ -10,6 +11,9 @@
 //  verlangt fuer einen Zeiger in einem Q_PROPERTY den fertigen Typ
 //  („Pointer Meta Types must either point to fully-defined types").
 #include <QQuickTextDocument>
+
+#include <atomic>
+#include <memory>
 
 // Der Anschluss an Qts Dokumentmodell - alles Fachliche liegt GUI-frei daneben.
 // highlightBlock faerbt nur geaenderte Bloecke; ein Tastendruck kostet genau einen,
@@ -19,7 +23,8 @@ namespace mg::editor {
 class Highlighter : public QSyntaxHighlighter {
     Q_OBJECT
 public:
-    explicit Highlighter(QTextDocument* doc);
+    //  Die Palette kommt als Wert: im Arbeitsfaden darf der Faerber den Controller nicht lesen.
+    Highlighter(QTextDocument* doc, const SyntaxPalette& palette);
 
     void setLanguageId(const QString& id);
     void setPalette(const SyntaxPalette& p);
@@ -38,6 +43,9 @@ private:
     void rebuildFormats();
 };
 
+struct LadeUebergabe;
+struct LadeAnker;
+
 //  Die QML-Fassade. Haelt genau einen `Highlighter` und haengt ihn um, wenn
 //  QML ein anderes Dokument setzt.
 class CodeHighlighter : public QObject {
@@ -54,6 +62,11 @@ class CodeHighlighter : public QObject {
     // zehn Zeichen statt vier. Gerechnet wird an QTextDocument::defaultFont, nicht ueber
     // QMLs FontMetrics - das lag um ein Pixel daneben (11,438 gegen 12,438).
     Q_PROPERTY(int tabWidth READ tabWidth WRITE setTabWidth NOTIFY tabWidthChanged)
+    Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    //  Zeilenzahl der Datei, die gerade ausgelegt wird (0 sonst), und ob sie Faltbereiche hat: Nummernspalte und
+    //  Faltleiste stellen ihre Breite danach ein, bevor der Faden die Zeilen umbricht.
+    Q_PROPERTY(int lineHint READ lineHint NOTIFY hintsChanged)
+    Q_PROPERTY(bool foldHint READ foldHint NOTIFY hintsChanged)
 
 public:
     explicit CodeHighlighter(QObject* parent = nullptr);
@@ -72,6 +85,15 @@ public:
     void setTabWidth(int zeichen);
 
     Q_INVOKABLE int columnAt(int position) const;
+
+    // Lesen, Faerben und Auslegen im Arbeitsfaden: `setText` legte 20.000 Zeilen ueber eine Sekunde im GUI-Faden aus.
+    // Danach `loaded`; QML haengt das Dokument mit `adoptLoaded` unter eigener Sperre ein (sonst gaelte es als geaendert).
+    Q_INVOKABLE void loadFile(const QString& pathOrUrl);
+    Q_INVOKABLE bool adoptLoaded();
+    Q_INVOKABLE void cancelLoad();
+    bool loading() const { return m_loading; }
+    int  lineHint() const { return m_lineHint; }
+    bool foldHint() const { return m_foldHint; }
 
     // Alles über `QTextDocument::find` - das Dokument kann das auf seiner eigenen Struktur statt auf einer Vollkopie.
     // Rückgabe `{ found, start, length, index, total }`; daraus baut die Leiste ihr "3 / 17". Die Suche läuft UM.
@@ -92,16 +114,33 @@ signals:
     void documentChanged();
     void languageChanged();
     void tabWidthChanged();
+    void loadingChanged();
+    void hintsChanged();
+    void loaded(bool ok);
 
 private:
     void neuAufbauen();
+    void starten(const QString& pfad);
+    void hinweise(int generation, const std::shared_ptr<LadeUebergabe>& ueber, int zeilen, bool falten);
+    void fertig(int generation, QTextDocument* doc, bool ok);
     void tabBreiteAnwenden();
 
     QQuickTextDocument* m_quickDoc = nullptr;
-    Highlighter*        m_highlighter = nullptr;
+    //  Gehoert dem Dokument: faellt es beim Tausch, darf hier kein haengender Zeiger bleiben.
+    QPointer<Highlighter> m_highlighter;
     QString             m_path;
     QString             m_languageId;
     int                 m_tabWidth = 0;  // 0 = nicht gesetzt, Qt-Vorgabe gilt
+
+    std::shared_ptr<LadeAnker> m_anker;
+    std::shared_ptr<std::atomic<bool>> m_abort;
+    int m_generation = 0;
+    bool m_loading = false;
+    int  m_lineHint = 0;
+    bool m_foldHint = false;
+    std::unique_ptr<QTextDocument> m_fertig;
+    //  Das zuletzt eingehaengte: die TextEdit gibt ein uebergebenes Dokument beim naechsten Tausch nicht frei.
+    QPointer<QTextDocument> m_eingehaengt;
 };
 
 }  // namespace mg::editor

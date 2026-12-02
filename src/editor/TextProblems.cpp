@@ -1,5 +1,7 @@
 #include "editor/TextProblems.h"
 
+#include "core/PathUtils.h"
+
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextCursor>
@@ -26,8 +28,16 @@ QTextDocument* TextProblems::doc() const {
 
 void TextProblems::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
+    if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
     if (QTextDocument* alt = doc()) disconnect(alt, nullptr, this, nullptr);
     m_quickDoc = d;
+    //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
+    if (d)
+        connect(d, &QQuickTextDocument::textDocumentChanged, this, [this, d] {
+            disconnect(d, nullptr, this, nullptr);
+            m_quickDoc = nullptr;
+            setDocument(d);
+        });
     if (QTextDocument* neu = doc())
         connect(neu, &QTextDocument::contentsChange, this,
                 [this](int pos, int removed, int added) {
@@ -67,8 +77,16 @@ void TextProblems::anstossen() {
 
 void TextProblems::neuErfassen() {
     m_timer.stop();
+    const LanguageDef& def = languageForPath(m_path);
+    //  Vorrat aus dem Ladefaden immer abnehmen, auch abgeschaltet: spaeter gaelte er nach Aenderungen nicht mehr.
+    QTextDocument* d = doc();
+    const QVariant v = d ? d->property(kProblemVorrat) : QVariant();
+    if (v.isValid()) d->setProperty(kProblemVorrat, QVariant());
+    const ProblemVorrat vorrat = v.value<ProblemVorrat>();
     QList<Problem> neu;
-    if (m_an && doc()) neu = scanProblems(doc(), languageForPath(m_path), m_path);
+    if (m_an && d)
+        neu = v.isValid() && vorrat.sprache == def.id && vorrat.pfad == mg::toLocalPath(m_path)
+                  ? vorrat.probleme : scanProblems(d, def, m_path);
     if (neu == m_probleme) return;
 
     m_probleme = std::move(neu);

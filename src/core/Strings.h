@@ -288,7 +288,6 @@ enum class StringKey {
     SettingsViewArrangementHint,
     SettingsViewZoomHint,
     SettingsDesignProfileLabel,
-    SettingsDesignCustomHint,
     SettingsDesignTextPrimary,
     SettingsDesignTextMuted,
     SettingsDesignFrame,

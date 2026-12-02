@@ -42,6 +42,8 @@ class TextGutter : public QQuickPaintedItem {
     //  QML bindet die Breite darauf; die Spalte bestimmt sie selbst, weil nur
     //  sie die Schriftmasse kennt.
     Q_PROPERTY(qreal requiredWidth READ requiredWidth NOTIFY requiredWidthChanged)
+    //  So viele Zeilen haelt die Breite mindestens frei: eine im Faden geladene Datei ist noch nicht im Dokument.
+    Q_PROPERTY(int reservedLines READ reservedLines WRITE setReservedLines NOTIFY requiredWidthChanged)
 
     //  Zeile und Spalte des Cursors (1-basiert) fuer die Statuszeile. Sie stehen
     //  hier, weil dieselbe Blockrechnung sie ohnehin liefert - QML muesste
@@ -81,6 +83,8 @@ public:
     void   setBorderColor(const QColor& c);
 
     qreal requiredWidth() const { return m_requiredWidth; }
+    int   reservedLines() const { return m_reservedLines; }
+    void  setReservedLines(int n);
     int   cursorLine() const;
     int   cursorColumn() const;
     int   lineCount() const;
@@ -114,6 +118,7 @@ private:
     QColor m_problemColor = QColor(228, 96, 96);
     qreal  m_requiredWidth = 40;
     int    m_letzteZeilenzahl = -1;
+    int    m_reservedLines = 0;
 };
 
 }  // namespace mg::editor

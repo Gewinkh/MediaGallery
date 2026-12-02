@@ -134,7 +134,7 @@ bool exportToPdf(const QString& text, const QString& targetPath,
         //  und faerbt beim ersten Auslegen.
         std::unique_ptr<mg::editor::Highlighter> faerber;
         if (faerben) {
-            faerber = std::make_unique<mg::editor::Highlighter>(&td);
+            faerber = std::make_unique<mg::editor::Highlighter>(&td, stil.palette);
             faerber->setPalette(stil.palette);
             faerber->setLanguageId(stil.sprache);
         }

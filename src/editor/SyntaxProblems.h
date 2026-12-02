@@ -45,6 +45,14 @@ struct Problem {
 QList<Problem> scanProblems(const QTextDocument* doc, const LanguageDef& def,
                             const QString& pfad);
 
+//  Wie `FoldVorrat`: der Ladefaden prueft vorab, `TextProblems` nimmt es beim Anhaengen einmal.
+struct ProblemVorrat {
+    QString sprache;
+    QString pfad;
+    QList<Problem> probleme;
+};
+inline constexpr char kProblemVorrat[] = "mgProblemVorrat";
+
 //  Wer Text einfuegt, in dem keines dieser Zeichen vorkommt, braucht keinen
 //  neuen Durchgang - das erspart im Normalfall des Tippens die ganze Arbeit.
 bool touchesProblems(QStringView eingefuegt);

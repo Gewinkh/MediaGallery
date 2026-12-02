@@ -13,6 +13,14 @@
 // kurzes Umlegen von `wrapMode`, nicht über `contentsChanged` (das markierte die Datei fälschlich als geändert).
 namespace mg::editor {
 
+//  Vom Ladefaden vorab gefunden; die Leiste nimmt es einmal, wenn Sprache und Tabulator passen.
+struct FoldVorrat {
+    QString sprache;
+    int tab = 0;
+    QList<FoldRegion> bereiche;
+};
+inline constexpr char kFoldVorrat[] = "mgFoldVorrat";
+
 class TextFoldBar : public QQuickPaintedItem {
     Q_OBJECT
 
