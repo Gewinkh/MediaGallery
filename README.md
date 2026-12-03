@@ -137,7 +137,11 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Improvement**: **Text editor**: Large text and code files now open without freezing the interface. Typing responds immediately, and files can be closed while loading without waiting.
+- **Improvement**: **Text editor**: Resizing large wrapped files no longer freezes the interface. Text keeps its position, and the overview opens instantly without hiding content.
+- **Improvement**: **Text editor**: Large files display line-number placeholders and a loading indicator while processing.
+- **Improvement**: **Zooming**: Image and PDF zoom now responds smoothly to fine mouse-wheel and touchpad movements. PDF zooming also stays smooth with many notes.
+- **Improvement**: **PDF**: Zoom steps now use consistent relative scaling.
+- **Improvement**: **HTML**: Rounded corners, inner outlines and CSS-defined step numbers are now rendered correctly.
 
 ---
 

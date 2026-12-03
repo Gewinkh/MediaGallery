@@ -65,7 +65,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 **Viewing files**
 - **Fullscreen view** by double click; `->` / `<-` move to the next or previous file, random mode picks one at random. Two seconds after you close or leave a file, the memory it used is given back; a minute after the last file is closed, cached drawing data and unused parts of the interface go back as well (about 12 MB)
 - **True fullscreen** (`F`): hides the window frame and all bars. Moving the mouse to the top edge brings the header back
-- **Images** are decoded only as large as shown. A picture that fits the window is decoded at exactly its size on screen and shown pixel for pixel, as sharp as a direct downscale of the full file, in one step on every graphics backend. Zoomed in, it is drawn in tiles: with the graphics card they are uploaded piece by piece and no second copy stays in memory; in software mode each zoom level is drawn once, so panning stays smooth and sharp. In software mode the zoomed picture is computed by the app's own vectorised filter, about a fifth of the CPU of the renderer's. A fast zoom skips the work of stages already overtaken. While the viewer decodes, the gallery waits with new thumbnails (at most two seconds per thumbnail), so a picture opens and zooms at full speed even while a large folder is still being previewed. Zooming back to fit shows the sharp fitted picture at once and keeps using it, without reading the file again, and the extra memory of the zoomed stage is freed within a second. Switching to the next picture keeps the current one unchanged until the new one is ready, then shows it fitted
+- **Images** zoom with the mouse wheel in even 15 % steps per notch; a touchpad or fine wheel zooms by its share of a notch instead of jumping. Images are decoded only as large as shown. A picture that fits the window is decoded at exactly its size on screen and shown pixel for pixel, as sharp as a direct downscale of the full file, in one step on every graphics backend. Zoomed in, it is drawn in tiles: with the graphics card they are uploaded piece by piece and no second copy stays in memory; in software mode each zoom level is drawn once, so panning stays smooth and sharp. In software mode the zoomed picture is computed by the app's own vectorised filter, about a fifth of the CPU of the renderer's. A fast zoom skips the work of stages already overtaken. While the viewer decodes, the gallery waits with new thumbnails (at most two seconds per thumbnail), so a picture opens and zooms at full speed even while a large folder is still being previewed. Zooming back to fit shows the sharp fitted picture at once and keeps using it, without reading the file again, and the extra memory of the zoomed stage is freed within a second. Switching to the next picture keeps the current one unchanged until the new one is ready, then shows it fitted
 - **Document menu** in the header of an open file: date and metadata, source/preview or table/raw file, and the actions of that file type
 - The window title shows folder and file
 - **Split view**: up to four files side by side in one window. Drag the dividers to resize, drag a header to rearrange the layout, `Esc` closes one file
@@ -76,7 +76,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 
 ## Text Editor
 - **Saves by itself**: when you leave the file, switch to another, and at an adjustable interval. `Ctrl+S` works too; a dot in the status bar shows unsaved changes
-- **Large files open without freezing**: reading, colouring and line layout happen in the background, so the window stays responsive; a 20,000-line file appears after about a second, the first key responds at once, and closing it while it loads does not wait
+- **Large files open without freezing**: reading, colouring and line layout happen in the background, so the window stays responsive; a 20,000-line file appears after about a second, the first key responds at once, and closing it while it loads does not wait. While it loads, line numbers and grey placeholder lines show where the text will appear, with a soft light running down over them
 - **Syntax colouring for 28 languages**, including C/C++, Python, Java, JavaScript/TypeScript, C#, Go, Rust, PHP, Swift, Kotlin, shell, Ruby, Lua, CMake, YAML, SQL, HTML/XML, CSS, JSON, INI/TOML, QML, assembly (`.s`, `.asm`, `.inc`) and Markdown. HTML also colours the CSS and JavaScript inside it
 - **Folding**: collapse functions, blocks, sections or headings from a bar next to the line numbers; in C-style code also each branch of an `#if`. The file itself is not changed
 - **Find and replace** (`Ctrl+F`): hit counter, match case, whole words, all hits highlighted; each match is shown near the top of the view, three lines below the edge; *Replace all* is one undo step
@@ -84,8 +84,8 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - **Structural errors are underlined** (*Settings ▸ Editor*, on by default): a bracket that never closes, a comment or text that runs to the end of the file, broken JSON or XML, a section heading without its closing bracket, a tab after spaces in Python or YAML indentation. Each finding also gets a red dot in the overview column, and the status bar names it
   - Only things that can be proven wrong **from the file alone** are reported - never a guess. Whether a function or an include exists is something the editor cannot tell you; that would need a compiler (see [LIMITATIONS.md](LIMITATIONS.md))
   - Plain text and Markdown are not checked, and HTML is not checked for structure - `<br>` and `<li>` are allowed to stay open there
-- **Overview column** on the right: the whole file in miniature, click or drag to scroll
-- **Line wrap** on screen only (*Settings ▸ Editor*); a wrapped line keeps one line number
+- **Overview column** on the right: the whole file in miniature, click or drag to scroll. The button switches it for its own pane only and opens instantly; the text keeps its strip free, so nothing hides under it; *Settings ▸ Editor* sets the default for new panes
+- **Line wrap** on screen only (*Settings ▸ Editor*); a wrapped line keeps one line number; on large files the text re-wraps once you stop resizing, keeping the line at the top
 - **Tab width 2 to 8**; the Tab key inserts spaces by default
 - **Status bar**: line, column, language, encoding
 - **Own colour themes**, separate from the app theme: Nightfall, Paper, Nordic Green and Custom, saveable as JSON
@@ -120,7 +120,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - Tiles show a **design card** built from the page's title and colours
 - **Own renderer**, no web engine: nothing is loaded at start-up and no helper processes run
 - **Fast and light**: a page opens about five times faster than in the former web engine and follows window resizing live
-- **Real page layout**: style sheets with variables and `@media` rules, flexbox, grid, tables, sticky and fixed headers, positioned boxes, transforms, rounded corners, gradients, soft and inset **shadows**, see-through boxes faded as a whole (opacity), background images, inline SVG and pictures
+- **Real page layout**: style sheets with variables and `@media` rules, flexbox, grid, tables, sticky and fixed headers, positioned boxes, transforms, rounded corners (also when one side has its own colour), outlines, numbered lists made with CSS counters, gradients, soft and inset **shadows**, see-through boxes faded as a whole (opacity), background images, inline SVG and pictures
 - **Every script**: Arabic and other right-to-left text, Japanese and Chinese, with fallback fonts; web fonts are replaced by installed fonts, nothing is downloaded
 - **Works without JavaScript**: links inside the page jump to their target, web links open in the browser, fold-out sections open and close
 - **Select, copy and search** like in a browser: mark text with the mouse, copy it or a whole table from the context menu, find words with highlighted hits
@@ -226,7 +226,7 @@ of times · `{4}` exactly four times · `^` line start · `$` line end · `a|b` 
 ---
 
 ## PDF Viewer
-- Pages with a thumbnail sidebar that stays light on memory even for books with a thousand pages; smooth zoom (Ctrl + mouse wheel, + / -), fit page, fit width
+- Pages with a thumbnail sidebar that stays light on memory even for books with a thousand pages; smooth zoom (Ctrl + mouse wheel or touchpad, + / -) in even 15 % steps that stays fluid with many notes, fit page, fit width
 - **Select and copy text** like in a browser; `Ctrl+A` selects the text of every page
 - **Search** (`Ctrl+F`) with hits highlighted on the page
 - **Embedded audio and video** play in place; a panel lists the page's audio clips

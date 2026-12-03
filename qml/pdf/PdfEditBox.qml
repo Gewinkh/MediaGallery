@@ -74,10 +74,20 @@ Item {
     // Der Alt+Q-Toggle wirkt bewusst in BEIDEN Modi - vorher übersteuerte "|| editMode" die Ausblendung im
     // Editmodus komplett. Der Eintritt in den Editmodus setzt `notesVisible` ohnehin auf true.
     visible: onThisPage && (surface ? surface.notesVisible : true)
+    //  Waehrend Zoom oder Groessenaenderung bleibt der Satz stehen und die Notiz wird nur skaliert wie das Seitenbild;
+    //  sonst setzte jedes Bild Text, Eselsohr und Form jeder sichtbaren Notiz neu. In Ruhe gilt _ls == pageScale.
+    property real _ls: pageScale
+    Binding on _ls {
+        when: !(box.surface && box.surface._groesseLaeuft)
+        value: box.pageScale
+        restoreMode: Binding.RestoreNone
+    }
     x: xPt * pageScale
     y: yPt * pageScale
-    width:  Math.max(2, wPt * pageScale)
-    height: Math.max(2, hPt * pageScale)
+    width:  Math.max(2, wPt * _ls)
+    height: Math.max(2, hPt * _ls)
+    scale: _ls > 0 ? pageScale / _ls : 1
+    transformOrigin: Item.TopLeft
     z: selected ? 3 : 2
 
     opacity: box.trackedDel ? 0.45 : 1.0
@@ -140,8 +150,8 @@ Item {
     readonly property bool hasPaper: isText && highlightColor.a > 0
 
     Rectangle {                                     // weicher Schattenwurf
-        x: box.ctl.noteShadowDxPt * box.pageScale
-        y: box.ctl.noteShadowDyPt * box.pageScale
+        x: box.ctl.noteShadowDxPt * box._ls
+        y: box.ctl.noteShadowDyPt * box._ls
         width: parent.width
         height: parent.height
         color: Qt.rgba(0, 0, 0, 52 / 255)
@@ -186,19 +196,19 @@ Item {
             readonly property real qw: Math.abs(p1.x - p0.x)
             readonly property real qh: Math.abs(p1.y - p0.y)
             readonly property real t: Math.max(0.5, qh / 14)
-            x: (qx - box.xPt) * box.pageScale
+            x: (qx - box.xPt) * box._ls
             y: ((box.markupStyle === 0 ? qy
                  : box.markupStyle === 1 ? qy + qh - t
-                                         : qy + qh / 2) - box.yPt) * box.pageScale
-            width:  Math.max(1, qw * box.pageScale)
-            height: Math.max(1, (box.markupStyle === 0 ? qh : t) * box.pageScale)
+                                         : qy + qh / 2) - box.yPt) * box._ls
+            width:  Math.max(1, qw * box._ls)
+            height: Math.max(1, (box.markupStyle === 0 ? qh : t) * box._ls)
             color: box.strokeColor
         }
     }
 
     Canvas {                                        // Eselsohr unten rechts
         id: fold
-        readonly property real f: Math.min(box.ctl.noteFoldPt * box.pageScale,
+        readonly property real f: Math.min(box.ctl.noteFoldPt * box._ls,
                                            Math.min(box.width, box.height) / 3)
         readonly property color paper: box.highlightColor
         anchors { right: parent.right; bottom: parent.bottom }
@@ -220,7 +230,7 @@ Item {
             ctx.fill()
             const ln = Qt.darker(paper, 1.5)
             ctx.strokeStyle = Qt.rgba(ln.r, ln.g, ln.b, paper.a)
-            ctx.lineWidth = Math.max(1, 0.7 * box.pageScale)
+            ctx.lineWidth = Math.max(1, 0.7 * box._ls)
             ctx.beginPath()
             ctx.moveTo(0, height)
             ctx.lineTo(width, 0)
@@ -233,14 +243,14 @@ Item {
     Canvas {
         id: shape
         visible: !box.isTextual && !box.isMarkup && !box.isRedact && !box.isStamp
-        readonly property real pad: Math.max(2, box.lineWidth * box.pageScale)
+        readonly property real pad: Math.max(2, box.lineWidth * box._ls)
         anchors.fill: parent
         anchors.margins: -pad
         onPaint: {
             const ctx = getContext("2d")
             ctx.clearRect(0, 0, width, height)
             ctx.lineCap = "round"; ctx.lineJoin = "round"
-            const sc = box.pageScale
+            const sc = box._ls
             const ox = pad, oy = pad     // Ursprung = Box-Ecke innerhalb des Canvas
             const lw = Math.max(1, box.lineWidth * sc)
             if (box.boxKind === 1) {                 // Freihand
@@ -305,7 +315,7 @@ Item {
             function onStrokeColorChanged()    { shape.requestPaint() }
             function onLineWidthChanged()      { shape.requestPaint() }
             function onFillColorChanged()      { shape.requestPaint() }
-            function onPageScaleChanged()      { shape.requestPaint() }
+            function on_LsChanged()            { shape.requestPaint() }
         }
         Component.onCompleted: requestPaint()
     }
@@ -324,9 +334,9 @@ Item {
         id: edit
         visible: box.isTextual
         anchors.fill: parent
-        padding: box.ctl.boxPaddingPt * box.pageScale   // gleiche Konstante wie Export
-        leftPadding: box.padLPt * box.pageScale
-        topPadding: box.padTPt * box.pageScale
+        padding: box.ctl.boxPaddingPt * box._ls   // gleiche Konstante wie Export
+        leftPadding: box.padLPt * box._ls
+        topPadding: box.padTPt * box._ls
         clip: false                        // Überlauf sichtbar - wie im Export
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.Wrap
@@ -348,7 +358,7 @@ Item {
             }
         }
         font: App.fallbackFont(box.fontFamily,
-                               Math.max(1, box.fontSizePt * box.pageScale),
+                               Math.max(1, box.fontSizePt * box._ls),
                                box.bold, box.italic, box.underline)
         color: box.textColor
         horizontalAlignment: box.alignment === 1 ? TextEdit.AlignHCenter
@@ -409,13 +419,13 @@ Item {
 
     Text {
         anchors.fill: parent
-        anchors.margins: box.ctl.boxPaddingPt * box.pageScale
-        anchors.leftMargin: box.padLPt * box.pageScale
-        anchors.topMargin: box.padTPt * box.pageScale
+        anchors.margins: box.ctl.boxPaddingPt * box._ls
+        anchors.leftMargin: box.padLPt * box._ls
+        anchors.topMargin: box.padTPt * box._ls
         visible: box.isTextual && box.editMode && !box.editing && box.boxText.length === 0
         text: App.uiText(App.language, "PdfEditEmptyHint")
         color: "#9aa0a6"
-        font.pixelSize: Math.max(8, box.fontSizePt * box.pageScale * 0.85)
+        font.pixelSize: Math.max(8, box.fontSizePt * box._ls * 0.85)
         font.italic: true
         elide: Text.ElideRight
         verticalAlignment: box.vAlign === 1 ? Text.AlignVCenter : Text.AlignTop

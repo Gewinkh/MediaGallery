@@ -487,6 +487,13 @@ const std::pair<std::string_view, ListenArt> kListenArt[] = {
     { "disclosure-closed", ListenArt::DisclosureClosed }, { "none", ListenArt::None },
 };
 
+//  outline-style: wie border-style ohne hidden, dazu auto.
+bool umrissStil(std::string_view t, RahmenStil& aus) {
+    if (gleich(t, "hidden")) return false;
+    if (gleich(t, "auto")) { aus = RahmenStil::Solid; return true; }
+    return wort(t, kRahmen, aus);
+}
+
 bool rahmenBreite(std::string_view t, const Basis& b, int32_t& aus) {
     if (gleich(t, "thin"))   { aus = kQ; return true; }
     if (gleich(t, "medium")) { aus = 3 * kQ; return true; }
@@ -712,6 +719,13 @@ void uebernimm(uint16_t e, const Stil& v, Stil& n) {
     case EBreakAfter: n.umbruchNach = v.umbruchNach; break;
     case EBackgroundClip: n.hintergrundText = v.hintergrundText; break;
     case EScrollMarginTop: n.rollRand = v.rollRand; break;
+    case EOutlineWidth: n.umrissBreite = v.umrissBreite; break;
+    case EOutlineStyle: n.umrissStil = v.umrissStil; break;
+    case EOutlineColor: n.umrissFarbe = v.umrissFarbe; break;
+    case EOutlineOffset: n.umrissVersatz = v.umrissVersatz; break;
+    case ECounterReset: n.zaehlerNeu = v.zaehlerNeu; break;
+    case ECounterIncrement: n.zaehlerPlus = v.zaehlerPlus; break;
+    case ECounterSet: n.zaehlerSetzen = v.zaehlerSetzen; break;
     default: break;
     }
 }
@@ -1046,6 +1060,9 @@ bool setze(uint16_t e, std::string_view wert, Stil& s, const Umfeld& u, RohPool*
     case EBoxShadow: return roh(t, s.schatten, pool, "none");
     case ETransform: return roh(t, s.transformation, pool, "none");
     case EContent: return roh(t, s.inhalt, pool, "normal", "none");
+    case ECounterReset: return roh(t, s.zaehlerNeu, pool, "none");
+    case ECounterIncrement: return roh(t, s.zaehlerPlus, pool, "none");
+    case ECounterSet: return roh(t, s.zaehlerSetzen, pool, "none");
     case EBreakInside: {
         static const std::pair<std::string_view, uint8_t> tab[] = {
             { "auto", 0 }, { "avoid", 1 }, { "avoid-page", 1 }, { "avoid-column", 0 }, { "avoid-region", 0 },
@@ -1063,6 +1080,34 @@ bool setze(uint16_t e, std::string_view wert, Stil& s, const Umfeld& u, RohPool*
         if (!laenge(t, b, LNegativ, l)) return false;
         s.rollRand = l.px;
         return true;
+    case EOutlineWidth: return rahmenBreite(t, b, s.umrissBreite);
+    case EOutlineStyle: return umrissStil(t, s.umrissStil);
+    case EOutlineColor:
+        //  invert kennt kein Browser mehr; auto ist currentColor.
+        if (gleich(t, "auto") || gleich(t, "invert")) { s.umrissFarbe = s.farbe; return true; }
+        return farbe(t, s.farbe, s.umrissFarbe);
+    case EOutlineOffset:
+        if (!laenge(t, b, LNegativ, l)) return false;
+        s.umrissVersatz = l.px;
+        return true;
+    case EOutline: {
+        const int n = woerter(t, w, 3);
+        if (n < 1) return false;
+        int32_t breite = 3 * kQ;
+        RahmenStil stilArt = RahmenStil::None;
+        uint32_t c = s.farbe;
+        bool hatBreite = false, hatStil = false, hatFarbe = false;
+        for (int i = 0; i < n; ++i) {
+            if (!hatStil && umrissStil(w[i], stilArt)) hatStil = true;
+            else if (!hatBreite && rahmenBreite(w[i], b, breite)) hatBreite = true;
+            else if (!hatFarbe && (gleich(w[i], "auto") || farbe(w[i], s.farbe, c))) hatFarbe = true;
+            else return false;
+        }
+        s.umrissBreite = breite;
+        s.umrissStil = stilArt;
+        s.umrissFarbe = c;
+        return true;
+    }
     case EScrollMargin: {
         //  Nur die obere Seite wird gebraucht; die uebrigen muessen trotzdem gueltig sein.
         const int n = woerter(t, w, 4);
@@ -2013,6 +2058,7 @@ private:
         static constexpr uint16_t zuerst[] = { EFontSize, EFontFamily, EFontWeight, EFontStyle, EColor };
         for (uint16_t e : zuerst) anwenden(e, s, eltern, u);
         for (int i = 0; i < 4; ++i) s.rahmenFarbe[i] = s.farbe;
+        s.umrissFarbe = s.farbe;
         for (uint16_t e = 0; e < ELanghand; ++e)
             if (std::find(std::begin(zuerst), std::end(zuerst), e) == std::end(zuerst) && m_gewinner[e].b)
                 anwenden(e, s, eltern, u);
@@ -2027,6 +2073,11 @@ private:
                 const double g = s.rahmenBreite[i] / double(kQ) * f;
                 s.rahmenBreite[i] = q6((g < 1 ? 1 : std::floor(g)) / f);
             }
+        }
+        if (s.umrissStil == RahmenStil::None) s.umrissBreite = 0;
+        else if (s.umrissBreite > 0) {
+            const double g = s.umrissBreite / double(kQ) * f;
+            s.umrissBreite = q6((g < 1 ? 1 : std::floor(g)) / f);
         }
         //  Scrollt eine Achse, kann die andere nicht ueberlaufen: visible wird auto, clip wird hidden.
         auto rollt = [](Ueberlauf u) { return u != Ueberlauf::Visible && u != Ueberlauf::Clip; };
@@ -2065,6 +2116,7 @@ private:
         else stil::uebernimm(e, kStandard, s);
         if (!(g == 1 || (g == 3 && erbt)) && e >= EBorderTopColor && e <= EBorderLeftColor)
             s.rahmenFarbe[e - EBorderTopColor] = s.farbe;
+        if (!(g == 1 || (g == 3 && erbt)) && e == EOutlineColor) s.umrissFarbe = s.farbe;
     }
 
     void anwenden(uint16_t e, Stil& s, const Stil& eltern, const stil::Umfeld& u) {

@@ -9,6 +9,7 @@
 #include "table/TableController.h"
 #include "docx/edit/DocxTextArea.h"
 #include "editor/CodeHighlighter.h"
+#include "editor/CodeViewport.h"
 #include "editor/MarkdownView.h"
 #include "editor/TextDecorations.h"
 #include "editor/TextFoldBar.h"
@@ -61,6 +62,7 @@ void registerQmlTypes() {
     qmlRegisterType<mg::editor::MarkdownView>("MediaGallery", 1, 0, "MarkdownView");
     qmlRegisterType<mg::editor::MarkdownGrid>("MediaGallery", 1, 0, "MarkdownGrid");
     qmlRegisterType<mg::editor::MarkdownViewport>("MediaGallery", 1, 0, "MarkdownViewport");
+    qmlRegisterType<mg::editor::CodeViewport>("MediaGallery", 1, 0, "CodeViewport");
     qmlRegisterType<mg::html::HtmlView>("MediaGallery", 1, 0, "HtmlView");
     //  Je Kachel eine Instanz: zwei Haelften zeigen verschiedene Dateien.
     qmlRegisterType<mg::datev::DatevController>("MediaGallery", 1, 0, "DatevController");

@@ -25,6 +25,21 @@ Item {
     //  Beidatei der Editoren statt Ordner-Ablage - nur fuer den Hinweistext.
     property bool   isEditNotes: false
     property bool   rawView: false
+    // Je Fläche: die Einstellung ist nur der Startwert, sonst schalteten im Splitscreen beide Hälften.
+    property bool   showMap: false
+    // Rechter Rand, den der Text der Übersicht freihält. Er folgt dem Schalter nur ohne Neuauslegen der ganzen Datei
+    // (2,5 s bei 20.000 Zeilen): bei leerem Dokument vor dem Laden oder bei kleiner Datei, sonst mit der nächsten.
+    property real   _kartenRand: 0
+    readonly property int _kartenBreite: 110
+    function _randAngleichen(leer) {
+        if (leer || (!syntax.loading && editor.length <= 30000))
+            root._kartenRand = root.showMap ? root._kartenBreite : 0
+    }
+    onShowMapChanged: root._randAngleichen(false)
+    Component.onCompleted: {
+        root.showMap = Editor.minimap
+        root._randAngleichen(true)
+    }
     property bool   _pdfBusy: false
 
     // Der Zähler treibt die Neuauswertung: die Farbe kommt aus einer Invokable, es gibt also kein Signal, an dem
@@ -229,6 +244,7 @@ Item {
         //  Gewoehnliche Dateien liest, faerbt und legt `syntax` im Faden aus; die eigenen Ablagen sind klein und binaer.
         if (source.length > 0 && !root.isStorage) {
             editor.text = ""
+            root._randAngleichen(true)
             syntax.loadFile(source)
         } else {
             syntax.cancelLoad()
@@ -238,8 +254,21 @@ Item {
         root.dirty = false
         root._loading = false
     }
+    // Platzhalter erst nach kurzer Ladezeit: eine kleine Datei ist vorher fertig und soll nicht aufblitzen. Er geht im
+    // selben Ereignis aus, in dem `onLoaded` den Text einhaengt, also im selben Bild.
+    property bool _platzhalter: false
+    Timer {
+        id: platzhalterUhr
+        interval: 150
+        onTriggered: root._platzhalter = syntax.loading
+    }
     Connections {
         target: syntax
+        function onLoadingChanged() {
+            if (syntax.loading) { platzhalterUhr.restart(); return }
+            platzhalterUhr.stop()
+            root._platzhalter = false
+        }
         function onLoaded() {
             root._loading = true
             syntax.adoptLoaded()
@@ -321,6 +350,7 @@ Item {
 
         document: editor.textDocument
         reservedLines: syntax.lineHint
+        placeholderLines: root._platzhalter ? syntax.lineHint : 0
         problems: probleme
         problemColor: Qt.rgba(0.89, 0.38, 0.38, 1.0)
         contentY: flick.contentY
@@ -332,6 +362,34 @@ Item {
         activeColor: Editor.gutterTextActive
         borderColor: Qt.rgba(Editor.gutterText.r, Editor.gutterText.g,
                              Editor.gutterText.b, 0.25)
+    }
+
+    // Jede Breitenänderung legt im `TextEdit` das GANZE Dokument neu aus (Qt erzwingt es in `updateSize`). Kostet das
+    // mehr als ein halbes Bild, behält der Text beim Ziehen seine Breite und bricht erst nach der Pause einmal um.
+    // Geschätzt je Zeichen, damit schon der erste Schritt in einer großen Datei wartet (gemessen 0,35 ms je 1000 Zeichen).
+    property real _umbruchBreite: 0
+    property real _umbruchJeZeichen: 0.00035
+    function _umbruchSetzen() {
+        umbruchRuhe.stop()
+        if (flick.width === root._umbruchBreite) return
+        const oben = editor.positionAt(editor.leftPadding + 1, flick.contentY)
+        const versatz = flick.contentY - editor.positionToRectangle(oben).y
+        const t0 = Date.now()
+        root._umbruchBreite = flick.width
+        const ms = Date.now() - t0
+        // `Date.now` zählt ganze Millisekunden: kleine Dateien sagen über den Satz nichts.
+        if (root._wrap && ms >= 4 && editor.length > 0) root._umbruchJeZeichen = ms / editor.length
+        if (flick.contentY > 0 && root._haltZeile < 0)
+            flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height,
+                                                  editor.positionToRectangle(oben).y + versatz))
+    }
+    Timer { id: umbruchRuhe; interval: 150; onTriggered: root._umbruchSetzen() }
+    Connections {
+        target: flick
+        function onWidthChanged() {
+            if (root._wrap && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
+            else root._umbruchSetzen()
+        }
     }
 
     readonly property real _textHoehe:
@@ -445,15 +503,15 @@ Item {
         }
     }
 
-    // Übersichtsspalte ("Minimap") zeigt die ganze Datei verkleinert und lässt sich darin scrollen. Sie kostet
-    // Breite und ist deshalb standardmäßig aus (`Editor.minimap`).
+    // Übersichtsspalte ("Minimap") zeigt die ganze Datei verkleinert und lässt sich darin scrollen. Sie liegt über
+    // der Fläche, der Text hält ihr rechts `_kartenRand` frei; die Fläche selbst ändert ihre Breite nie.
     TextMinimap {
         id: minimap
         objectName: "textMinimap"
-        visible: Editor.minimap
+        visible: root.showMap
         anchors { right: parent.right; top: parent.top; topMargin: root.topInset
                   bottom: statusBar.top }
-        width: visible ? 110 : 0
+        width: visible ? root._kartenBreite : 0
         z: 2
 
         document: editor.textDocument
@@ -471,10 +529,38 @@ Item {
         onScrollRequested: function (ziel) { flick.contentY = ziel }
     }
 
+    // Lauflicht über den Platzhalterzeilen: es lädt, nichts hängt. Bewegt wird nur dieser Streifen, die Balken malen
+    // dafür nicht neu (der Software-Zeichner erneuert nur alte und neue Lage).
+    Item {
+        objectName: "textLauflicht"
+        anchors.fill: flick
+        clip: true
+        visible: root._platzhalter
+        z: 1
+        Rectangle {
+            id: lauflicht
+            readonly property color _farbe: Editor.selection
+            width: parent.width
+            height: 180
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Qt.rgba(lauflicht._farbe.r, lauflicht._farbe.g, lauflicht._farbe.b, 0) }
+                GradientStop { position: 0.5; color: Qt.rgba(lauflicht._farbe.r, lauflicht._farbe.g, lauflicht._farbe.b, 0.2) }
+                GradientStop { position: 1.0; color: Qt.rgba(lauflicht._farbe.r, lauflicht._farbe.g, lauflicht._farbe.b, 0) }
+            }
+            NumberAnimation on y {
+                running: root._platzhalter
+                from: -lauflicht.height
+                to: flick.height
+                duration: 1600
+                loops: Animation.Infinite
+            }
+        }
+    }
+
     Flickable {
         id: flick
         anchors {
-            left: foldBar.right; right: minimap.left
+            left: foldBar.right; right: parent.right
             top: parent.top; topMargin: root.topInset; bottom: statusBar.top
         }
         clip: true
@@ -492,10 +578,8 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.AutoFlickIfNeeded
 
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-        ScrollBar.horizontal: ScrollBar {
-            policy: root._wrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
-        }
+        ScrollBar.vertical: senkrecht
+        ScrollBar.horizontal: waagerecht
 
         // y und Höhe kommen aus `positionToRectangle`, das auch eine weich umgebrochene Zeile trifft. KEIN
         // `+ topPadding`: die Funktion rechnet die Polsterung schon ein (bei `padding: 10` liefert Position 0 y = 10),
@@ -544,6 +628,9 @@ Item {
             searchColor: Qt.rgba(Editor.selection.r, Editor.selection.g,
                                  Editor.selection.b, 0.47)
             showSearch: root._findHighlight
+            placeholderLines: root._platzhalter ? syntax.lineHint : 0
+            placeholderColor: Qt.rgba(Editor.gutterText.r, Editor.gutterText.g,
+                                      Editor.gutterText.b, 0.22)
         }
 
         // BEWUSST ohne `TextArea.flickable`: diese Anbindung installiert Qts "Cursor ins Bild rollen", und das feuert
@@ -554,7 +641,7 @@ Item {
             objectName: "textEditorArea"
             readOnly: root._readOnly || syntax.loading
             selectByMouse: true
-            width: root._wrap ? flick.width : Math.max(implicitWidth, flick.width)
+            width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width) : Math.max(implicitWidth, flick.width)
             height: Math.max(root._textHoehe, flick.height)
             onCursorPositionChanged: root._cursorInsSichtfeld()
 
@@ -577,11 +664,24 @@ Item {
                 acceptedButtons: Qt.LeftButton
                 target: null
             }
+
+            // Zeichnet den Text nur mit MG_EDITOR_BILDER=1 im Software-Backend selbst; sonst bleibt es leer.
+            CodeViewport {
+                objectName: "codeViewport"
+                anchors.fill: parent
+                textItem: editor
+                backgroundColor: Editor.background
+                viewTop: flick.contentY - editor.y
+                viewHeight: flick.height
+                viewLeft: flick.contentX - editor.x
+                viewWidth: flick.width
+            }
             wrapMode: root._wrap ? TextEdit.Wrap : TextEdit.NoWrap
             color: Editor.text
             selectionColor: Editor.selection
             font: App.fallbackFont("monospace", 13)
             padding: 10
+            rightPadding: 10 + root._kartenRand
             background: null
             // Live-Transliteration über gezieltes `remove()`/`insert()` statt Neuzuweisung von `text` - so bleiben
             // Undo-Stack und Tempo großer Dateien intakt. Pfeil-runter in der letzten Zeile springt ans Zeilenende.
@@ -662,6 +762,19 @@ Item {
                 e.accepted = true
             }
         }
+    }
+
+    // Neben der Übersicht statt unter ihr: als Geschwister der Fläche legt Qt sie nicht an deren Rand.
+    ScrollBar {
+        id: senkrecht
+        objectName: "textScrollV"
+        anchors { top: flick.top; bottom: flick.bottom; right: minimap.left }
+        policy: ScrollBar.AsNeeded
+    }
+    ScrollBar {
+        id: waagerecht
+        anchors { left: flick.left; right: minimap.left; bottom: flick.bottom }
+        policy: root._wrap ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
     }
 
     Timer {

@@ -6,12 +6,17 @@
 #include <QQuickPaintedItem>
 #include <QQuickTextDocument>
 
+class QTextDocument;
 class QTextLayout;
 
 // C++ statt QML: eine Spalte aus QML waere ein Repeater ueber alle Zeilen, also
 // 20.000 Items fuer eine mittlere Logdatei. Hier entsteht kein Item - gemalt werden
 // nur die sichtbaren Bloecke. Bei weichem Umbruch traegt nur die ERSTE Zeile die Nummer.
 namespace mg::editor {
+
+//  Zeilenhoehe des Ladeplatzhalters: an einer Probezeile gemessen, denn die leere Zeile kennt nur die erste Schrift
+//  der Ersatzliste, der echte Text laeuft ueber die Ersatzschrift (gemessen 23 statt 24 px).
+qreal platzhalterZeilenhoehe(const QTextDocument& d);
 
 class TextGutter : public QQuickPaintedItem {
     Q_OBJECT
@@ -44,6 +49,8 @@ class TextGutter : public QQuickPaintedItem {
     Q_PROPERTY(qreal requiredWidth READ requiredWidth NOTIFY requiredWidthChanged)
     //  So viele Zeilen haelt die Breite mindestens frei: eine im Faden geladene Datei ist noch nicht im Dokument.
     Q_PROPERTY(int reservedLines READ reservedLines WRITE setReservedLines NOTIFY requiredWidthChanged)
+    //  Solange der Faden laedt: so viele Nummern stehen als Platzhalter da (0 = aus), gemalt nur die sichtbaren.
+    Q_PROPERTY(int placeholderLines READ placeholderLines WRITE setPlaceholderLines NOTIFY placeholderLinesChanged)
 
     //  Zeile und Spalte des Cursors (1-basiert) fuer die Statuszeile. Sie stehen
     //  hier, weil dieselbe Blockrechnung sie ohnehin liefert - QML muesste
@@ -85,6 +92,8 @@ public:
     qreal requiredWidth() const { return m_requiredWidth; }
     int   reservedLines() const { return m_reservedLines; }
     void  setReservedLines(int n);
+    int   placeholderLines() const { return m_placeholderLines; }
+    void  setPlaceholderLines(int n);
     int   cursorLine() const;
     int   cursorColumn() const;
     int   lineCount() const;
@@ -97,6 +106,7 @@ signals:
     void styleChanged();
     void problemsItemChanged();
     void requiredWidthChanged();
+    void placeholderLinesChanged();
 
 private:
     QTextDocument* doc() const;
@@ -119,6 +129,7 @@ private:
     qreal  m_requiredWidth = 40;
     int    m_letzteZeilenzahl = -1;
     int    m_reservedLines = 0;
+    int    m_placeholderLines = 0;
 };
 
 }  // namespace mg::editor

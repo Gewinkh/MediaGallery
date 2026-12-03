@@ -181,6 +181,7 @@ private:
         const uint32_t si = m_s.jeKnoten[el];
         const Stil& st = m_s.stile[si];
         if (st.anzeige == Anzeige::None || spalte(st.anzeige)) return;
+        zaehle(st, m_d.knoten[el].eltern);
         if (st.anzeige == Anzeige::Contents && eltern != kKein) { kinder(el, eltern, zahl); return; }
         const Knoten& kn = m_d.knoten[el];
         if (kn.name == NBr && kn.raum == Raum::Html) {
@@ -211,6 +212,8 @@ private:
     }
 
     void kinder(uint32_t el, uint32_t b, int zahl) {
+        //  Zaehler der Kinder gelten fuer ihre spaeteren Geschwister, ueber dieses Element hinaus nicht.
+        const size_t zaehlerVorher = m_zaehler.size();
         const Stil& st = m_s.stile[m_s.jeKnoten[el]];
         const Knoten& kn = m_d.knoten[el];
         if (st.anzeige == Anzeige::ListItem && st.listenArt != ListenArt::None) marke(el, b, zahl);
@@ -245,6 +248,96 @@ private:
             element(c, b, z);
         }
         if (m_s.nach[el] != kKein) pseudo(el, m_s.nach[el], b, PNach);
+        m_zaehler.resize(zaehlerVorher);
+    }
+
+    //  counter-reset, -set, -increment in dieser Reihenfolge; ein reset unter Geschwistern ersetzt den des Vorgaengers.
+    void zaehle(const Stil& st, uint32_t elternKnoten) {
+        const auto liste = [&](uint32_t idx, int vorgabe, auto&& tu) {
+            if (idx == 0 || idx >= m_s.roh.size()) return;
+            const std::string_view r = m_s.roh[idx];
+            size_t i = 0;
+            while (i < r.size()) {
+                while (i < r.size() && leer(r[i])) ++i;
+                const size_t a = i;
+                while (i < r.size() && !leer(r[i])) ++i;
+                const std::string_view name = r.substr(a, i - a);
+                if (name.empty() || name.find('(') != std::string_view::npos) continue;    // reversed() nicht
+                while (i < r.size() && leer(r[i])) ++i;
+                int wert = vorgabe;
+                if (i < r.size() && (r[i] == '-' || r[i] == '+' || (r[i] >= '0' && r[i] <= '9'))) {
+                    const size_t z = i + (r[i] == '+');
+                    while (i < r.size() && !leer(r[i])) ++i;
+                    wert = ganzzahl(r.substr(z, i - z), vorgabe);
+                }
+                tu(name, wert);
+            }
+        };
+        const auto innerster = [&](std::string_view name) -> Zaehler* {
+            for (auto it = m_zaehler.rbegin(); it != m_zaehler.rend(); ++it)
+                if (it->name == name) return &*it;
+            return nullptr;
+        };
+        const auto neuer = [&](std::string_view name, int wert) {
+            Zaehler* z = innerster(name);
+            if (z && z->eltern == elternKnoten) z->wert = wert;
+            else m_zaehler.push_back({ std::string(name), wert, elternKnoten });
+        };
+        liste(st.zaehlerNeu, 0, neuer);
+        liste(st.zaehlerSetzen, 0, [&](std::string_view name, int wert) {
+            if (Zaehler* z = innerster(name)) z->wert = wert;
+            else neuer(name, wert);
+        });
+        liste(st.zaehlerPlus, 1, [&](std::string_view name, int wert) {
+            if (Zaehler* z = innerster(name)) z->wert += wert;
+            else neuer(name, wert);
+        });
+    }
+
+    //  counter() und counters() mit Zaehlerstil wie list-style-type, ohne dessen Nachsatz.
+    std::string zaehlerText(std::string_view wort, std::string_view arg) const {
+        std::string_view teil[3];
+        int n = 0;
+        for (size_t a = 0; n < 3;) {
+            size_t e = a;
+            char q = 0;
+            for (; e < arg.size() && (q || arg[e] != ','); ++e)
+                if (arg[e] == '"' || arg[e] == '\'') q = q == arg[e] ? 0 : (q ? q : arg[e]);
+            std::string_view t = arg.substr(a, e - a);
+            while (!t.empty() && leer(t.front())) t.remove_prefix(1);
+            while (!t.empty() && leer(t.back())) t.remove_suffix(1);
+            teil[n++] = t;
+            if (e >= arg.size()) break;
+            a = e + 1;
+        }
+        const bool alle = gleich(wort, "counters");
+        std::string_view trenner, stilWort = alle ? (n > 2 ? teil[2] : "") : (n > 1 ? teil[1] : "");
+        if (alle && n > 1 && teil[1].size() >= 2) trenner = teil[1].substr(1, teil[1].size() - 2);
+        ListenArt art = ListenArt::Decimal;
+        if (!stilWort.empty()) {
+            Stil probe;
+            if (stil::setze(EListStyleType, stilWort, probe, stil::Umfeld{}, nullptr)) art = probe.listenArt;
+        }
+        const auto zahl = [&](int v) {
+            std::string t = markenText(art, v);
+            if (t.size() >= 2 && t.compare(t.size() - 2, 2, ". ") == 0) t.resize(t.size() - 2);
+            else if (!t.empty() && t.back() == ' ') t.pop_back();
+            return t;
+        };
+        if (!alle) {
+            for (auto it = m_zaehler.rbegin(); it != m_zaehler.rend(); ++it)
+                if (it->name == teil[0]) return zahl(it->wert);
+            return zahl(0);
+        }
+        std::string aus;
+        bool erstes = true;
+        for (const Zaehler& z : m_zaehler) {
+            if (z.name != teil[0]) continue;
+            if (!erstes) aus += trenner;
+            aus += zahl(z.wert);
+            erstes = false;
+        }
+        return erstes ? zahl(0) : aus;
     }
 
     void marke(uint32_t el, uint32_t b, int zahl) {
@@ -262,12 +355,13 @@ private:
         const uint32_t p = neu(artVon(ps.anzeige, false), el, si, f, welche);
         if (m_k.kaesten[p].art != KArt::Inline) m_k.kaesten[p].rolle = rolleVon(ps.anzeige);
         haenge(b, p);
+        zaehle(ps, el);
         const std::string t = ps.inhalt < m_s.roh.size() ? inhaltText(m_s.roh[ps.inhalt], el) : std::string();
         if (!t.empty()) haenge(p, eigenerText(el, si, t, welche));
         nachbereiten(p);
     }
 
-    //  content: Zeichenketten mit CSS-Escapes, attr(), Anfuehrungszeichen; counter() und url() bleiben leer.
+    //  content: Zeichenketten mit CSS-Escapes, attr(), counter(), Anfuehrungszeichen; url() bleibt leer.
     std::string inhaltText(std::string_view r, uint32_t el) const {
         std::string aus;
         size_t i = 0;
@@ -301,6 +395,7 @@ private:
                 const size_t zu = r.find(')', i);
                 std::string_view arg = r.substr(i + 1, (zu == std::string_view::npos ? r.size() : zu) - i - 1);
                 i = zu == std::string_view::npos ? r.size() : zu + 1;
+                if (gleich(wort, "counter") || gleich(wort, "counters")) { aus += zaehlerText(wort, arg); continue; }
                 if (!gleich(wort, "attr")) continue;
                 while (!arg.empty() && leer(arg.front())) arg.remove_prefix(1);
                 size_t n = 0;
@@ -471,6 +566,12 @@ private:
     std::span<const uint8_t> m_zustand;
     uint32_t m_open = kKein, m_start = kKein, m_value = kKein, m_dir = kKein, m_bdi = kKein;
     std::vector<uint32_t> m_ersetzt;
+    struct Zaehler {
+        std::string name;
+        int wert = 0;
+        uint32_t eltern = kKein;        // Elternknoten des Elements, das ihn anlegte
+    };
+    std::vector<Zaehler> m_zaehler;
 };
 
 }   // namespace

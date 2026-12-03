@@ -409,6 +409,20 @@ and the project's build flags. The editor reads the open file and nothing else,
 so it reports only what can be proven wrong from that file alone. A tool that
 guessed would put red marks under correct code.
 
+**In a large file the overview's space follows its button only with the next file.**
+Why: the text keeps a strip free for the overview, and changing that strip lays
+out the whole file again (seconds on 20,000 lines). Files up to about 30,000
+characters follow the button at once; a larger one keeps the strip it was opened
+with, so after switching the overview on there it covers the right edge, after
+switching it off an empty strip stays, until the next file opens in that pane.
+Workaround: set the default in *Settings ▸ Editor*; files open with it.
+
+**Scrolling in the text editor is not smooth.**
+Why: Qt's text field rebuilds the drawing of every visible line on each scroll
+step, and the renderer then handles each coloured word on its own. A full-screen
+editor scrolls at about 23 frames per second with the software renderer and 37
+with OpenGL, whatever the file size.
+
 **Structural checking stops at 4 MB.**
 Why: the pass runs in the window's own thread, and checking a very large file on
 every pause in typing would stutter. Above that size nothing is underlined.
@@ -533,6 +547,10 @@ so where its own background and text overlap, the background shows through.
 **A piece of inline text (`<span>`) set to `vertical-align: top` or `bottom` stays on the baseline.**
 Why: such a span would have to be placed after its line is finished, together with everything inside it. Images and
 inline-blocks with top or bottom are placed like in a browser; tables align their cells on their own.
+
+**Outlines on inline text (a link, a `<span>`) are not drawn.**
+Why: an inline outline would have to follow every line the text wraps onto; outlines on boxes and inline-blocks are
+drawn like in a browser.
 
 ---
 

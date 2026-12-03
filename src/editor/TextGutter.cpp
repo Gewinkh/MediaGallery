@@ -119,6 +119,22 @@ void TextGutter::setReservedLines(int n) {
     breiteNeuRechnen();
 }
 
+qreal platzhalterZeilenhoehe(const QTextDocument& d) {
+    QTextLayout probe(QStringLiteral("Ag0_{"), d.defaultFont());
+    probe.beginLayout();
+    const QTextLine zeile = probe.createLine();
+    probe.endLayout();
+    return zeile.isValid() ? zeile.height() : QFontMetricsF(d.defaultFont()).height();
+}
+
+void TextGutter::setPlaceholderLines(int n) {
+    n = qMax(0, n);
+    if (n == m_placeholderLines) return;
+    m_placeholderLines = n;
+    emit placeholderLinesChanged();
+    update();
+}
+
 void TextGutter::breiteNeuRechnen() {
     const int zeilen = qMax(qMax(1, lineCount()), m_reservedLines);
     if (zeilen == m_letzteZeilenzahl && m_requiredWidth > 0)
@@ -204,6 +220,18 @@ void TextGutter::paint(QPainter* p) {
     if (!lay) return;
 
     p->setFont(m_font);
+
+    if (m_placeholderLines > 0) {
+        const qreal lh = platzhalterZeilenhoehe(*d);
+        if (lh <= 0) return;
+        p->setPen(m_textColor);
+        const int von = qMax(0, int(m_contentY / lh));
+        const int bis = qMin(m_placeholderLines, int((m_contentY + height()) / lh) + 1);
+        for (int i = von; i < bis; ++i)
+            p->drawText(QRectF(0, i * lh - m_contentY + m_topPadding, width() - 10, lh),
+                        Qt::AlignRight | Qt::AlignVCenter, QString::number(i + 1));
+        return;
+    }
 
     const int aktiveZeile = d->findBlock(m_cursorPosition).blockNumber();
 

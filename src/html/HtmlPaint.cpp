@@ -681,6 +681,7 @@ public:
     }
 
     void baue() {
+        for (const Stil& st : m_s.stile) m_umrisse |= st.umrissBreite > 0 && (st.umrissFarbe >> 24) != 0;
         if (!m_k.kaesten.empty()) schicht(0);
     }
 
@@ -1168,6 +1169,45 @@ private:
         }
     }
 
+    //  outline nach allem Inhalt der Schicht (CSS 2.1, Anhang E, Schritt 10); folgt border-radius wie die Browser.
+    //  Inline-Kaesten bleiben ohne.
+    void umriss(uint32_t k) {
+        const Stil& s = stil(k);
+        const KArt a = kasten(k).art;
+        if (anonym(k) || (a != KArt::Block && a != KArt::Atom) || s.sichtbarkeit != Sichtbarkeit::Visible
+            || s.umrissBreite <= 0 || (s.umrissFarbe >> 24) == 0)
+            return;
+        const Rechteck& b = m_l.lage[k];
+        const float w = px(s.umrissBreite), v = px(s.umrissVersatz), d = v + w;
+        const Rechteck r{ b.x - d, b.y - d, b.b + 2 * d, b.h + 2 * d };
+        if (r.b <= 0 || r.h <= 0) return;
+        Rahmen ra;
+        radien(k, b, ra);
+        for (int i = 0; i < 4; ++i) {
+            ra.breite[i] = w;
+            ra.farbe[i] = mitDeckkraft(s.umrissFarbe, m_alpha[k]);
+            ra.stil[i] = s.umrissStil;
+            if (ra.rx[i] > 0 && ra.ry[i] > 0) {
+                ra.rx[i] = std::max(0.f, ra.rx[i] + d);
+                ra.ry[i] = std::max(0.f, ra.ry[i] + d);
+            }
+        }
+        m_a.rahmen.push_back(ra);
+        befehl(BArt::Rahmen, r, 0, uint32_t(m_a.rahmen.size() - 1));
+    }
+
+    void umrisse(uint32_t k) {
+        for (uint32_t c = kasten(k).erstesKind; c != kKein; c = kasten(c).naechstes) {
+            const KArt a = kasten(c).art;
+            if (positioniert(c) || (a != KArt::Block && a != KArt::Inline)) continue;
+            if (a == KArt::Block) umriss(c);
+            const bool clip = clippt(c);
+            if (clip) clipAn(c);
+            umrisse(c);
+            if (clip) befehl(BArt::ClipAus, {});
+        }
+    }
+
     void inhalt(uint32_t k) {
         marken(k);
         if (m_absatzVon[k] != kKein) absatz(m_l.absaetze[m_absatzVon[k]]);
@@ -1272,6 +1312,12 @@ private:
         inhalt(k);
         if (clip) befehl(BArt::ClipAus, {});
         for (; i < pos.size(); ++i) schicht(pos[i]);
+        if (m_umrisse) {
+            umriss(k);
+            if (clip) clipAn(k);
+            umrisse(k);
+            if (clip) befehl(BArt::ClipAus, {});
+        }
         if (gr) {
             schliesseGruppe(gruppenAnfang);
             m_gruppe = gruppeVorher;
@@ -1404,6 +1450,7 @@ private:
     int m_festTiefe = 0;
     uint32_t m_gruppe = 255;            // Deckkraft aller offenen Gruppen zusammen
     bool m_druck = false;
+    bool m_umrisse = false;             // irgendein Stil hat outline: sonst kein zweiter Gang durch die Kaesten
     std::unordered_map<std::string_view, Geladen> m_geladen;
     std::unordered_map<std::string, uint32_t> m_schattenBilder;
     std::unordered_map<uint32_t, std::vector<SchattenWert>> m_schattenWerte;
@@ -1486,6 +1533,65 @@ void maleRahmen(QPainter& p, const QRectF& r, const Rahmen& ra) {
         return;
     }
     const qreal l = r.left(), t = r.top(), rr = r.right(), b = r.bottom();
+    bool voll = rund;
+    for (int i = 0; i < 4; ++i)
+        voll &= w[i] <= 0 || (ra.stil[i] != RahmenStil::Dashed && ra.stil[i] != RahmenStil::Dotted
+                              && ra.stil[i] != RahmenStil::Double);
+    //  Runde Ecken mit verschiedenen Seiten: der Ring wie oben, je Seite in ihrem Keil; die Ecke teilt die Linie
+    //  von der Aussen- zur Innenecke wie im Browser (border-left in anderer Farbe an einer runden Karte).
+    if (voll) {
+        const QRectF innen = r.adjusted(w[3], w[0], -w[1], -w[2]);
+        float ix[4], iy[4];
+        const int sx[4] = { 3, 1, 1, 3 }, sy[4] = { 0, 0, 2, 2 };
+        for (int i = 0; i < 4; ++i) {
+            ix[i] = std::max(0.f, ra.rx[i] - w[sx[i]]);
+            iy[i] = std::max(0.f, ra.ry[i] - w[sy[i]]);
+        }
+        //  Der Ring einmal in der Farbe der meisten Seiten, nur die anderen im Keil darueber: Schnitte sind teuer
+        //  (je Kachel). Fehlt eine Seite oder scheint eine andere durch, schneidet jede Seite fuer sich.
+        uint32_t haupt = 0;
+        int meiste = 0;
+        bool einzeln = false;
+        for (int i = 0; i < 4; ++i) {
+            einzeln |= w[i] <= 0;
+            int n = 0;
+            for (int j = 0; j < 4; ++j) n += w[j] > 0 && ra.farbe[j] == ra.farbe[i];
+            if (w[i] > 0 && n > meiste) { meiste = n; haupt = ra.farbe[i]; }
+        }
+        for (int i = 0; i < 4; ++i) einzeln |= ra.farbe[i] != haupt && (ra.farbe[i] >> 24) != 255;
+        QPainterPath ring = rundesRechteck(r, ra.rx, ra.ry);
+        if (innen.width() > 0 && innen.height() > 0) {
+            if (einzeln) ring = ring.subtracted(rundesRechteck(innen, ix, iy));
+            else ring.addPath(rundesRechteck(innen, ix, iy));
+        }
+        ring.setFillRule(Qt::OddEvenFill);
+        if (!einzeln && (haupt >> 24) != 0) p.fillPath(ring, farbe(haupt));
+        const QPointF mitte = r.center();
+        //  Aussenecken oben links, oben rechts, unten rechts, unten links und ihre Innenecken.
+        const QPointF au[4] = { { l, t }, { rr, t }, { rr, b }, { l, b } };
+        const QPointF in[4] = { { l + w[3], t + w[0] }, { rr - w[1], t + w[0] }, { rr - w[1], b - w[2] },
+                                { l + w[3], b - w[2] } };
+        //  Die Teilungslinie laeuft ueber die Innenecke hinaus bis zur Mitte, damit sie den ganzen Bogen trifft.
+        const auto weiter = [&](int e) {
+            const QPointF d = in[e] - au[e];
+            const qreal n = std::max(std::abs(d.x()), std::abs(d.y()));
+            if (n <= 0) return mitte;
+            const QPointF m = mitte - au[e];
+            const qreal f = std::min(std::abs(d.x()) > 0 ? std::abs(m.x() / d.x()) : 1e9,
+                                     std::abs(d.y()) > 0 ? std::abs(m.y() / d.y()) : 1e9);
+            return au[e] + d * f;
+        };
+        for (int i = 0; i < 4; ++i) {
+            if (w[i] <= 0 || (ra.farbe[i] >> 24) == 0 || (!einzeln && ra.farbe[i] == haupt)) continue;
+            const int e0 = i, e1 = (i + 1) % 4;
+            const QPolygonF keil{ au[e0], au[e1], weiter(e1), mitte, weiter(e0) };
+            QPainterPath k;
+            k.addPolygon(keil);
+            k.closeSubpath();
+            p.fillPath(ring.intersected(k), farbe(ra.farbe[i]));
+        }
+        return;
+    }
     const QPointF ecken[4][4] = {
         { { l, t }, { rr, t }, { rr - w[1], t + w[0] }, { l + w[3], t + w[0] } },
         { { rr, t }, { rr, b }, { rr - w[1], b - w[2] }, { rr - w[1], t + w[0] } },

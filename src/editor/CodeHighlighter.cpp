@@ -197,6 +197,19 @@ void CodeHighlighter::starten(const QString& pfad) {
         const bool ok = f.open(QIODevice::ReadOnly);
         const QString text = ok ? mg::decodeUnknownText(f.read(kMaxBytes)) : QString();
         if (abort->load()) return;
+        //  Die Zeilenzahl gleich, nicht erst nach den Abtastungen (20.000 Zeilen C++: 2 statt 291 ms): an ihr haengt der
+        //  Ladeplatzhalter. Gezaehlt wie `setPlainText` Bloecke trennt; die genaue Zahl folgt mit den Hinweisen.
+        {
+            int vorab = 1;
+            const qsizetype n = text.size();
+            for (qsizetype i = 0; i < n; ++i) {
+                const char16_t c = text.at(i).unicode();
+                if (c == u'\n' || c == u'\u2029' || (c == u'\r' && (i + 1 == n || text.at(i + 1) != u'\n'))) ++vorab;
+            }
+            const std::lock_guard<std::mutex> l(anker->m);
+            if (CodeHighlighter* b = anker->besitzer)
+                QMetaObject::invokeMethod(b, [b, gen, vorab] { b->zeilenVorab(gen, vorab); }, Qt::QueuedConnection);
+        }
         //  Zaehlen und Abtasten an einem schlichten Dokument: das echte bekommt sein Layout VOR dem Text. Entstand es erst
         //  am vollen Dokument, legte Qt beim ersten Tastendruck alle Zeilen neu aus (20.000 Zeilen: 2 s im GUI-Faden).
         auto roh = std::make_unique<QTextDocument>();
@@ -255,6 +268,12 @@ void CodeHighlighter::starten(const QString& pfad) {
             b->fertig(gen, std::exchange(r->doc, nullptr), r->ok);
         }, Qt::QueuedConnection);
     }));
+}
+
+void CodeHighlighter::zeilenVorab(int generation, int zeilen) {
+    if (generation != m_generation || zeilen == m_lineHint) return;
+    m_lineHint = zeilen;
+    emit hintsChanged();
 }
 
 void CodeHighlighter::hinweise(int generation, const std::shared_ptr<LadeUebergabe>& ueber, int zeilen, bool falten) {

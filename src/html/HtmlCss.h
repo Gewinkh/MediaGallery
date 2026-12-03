@@ -31,10 +31,11 @@ enum Eig : uint16_t {
     EGridTemplateRows, EGridTemplateAreas, EGridAutoRows, EGridAutoColumns, EGridAutoFlow, EOrder, EAlignContent, ETableLayout,
     ETextDecorationLine, EVerticalAlign, EBoxShadow,
     ETransform, EContent, EBreakInside, EBreakBefore, EBreakAfter, EBackgroundClip, EScrollMarginTop, EBackgroundAttachment,
+    EOutlineWidth, EOutlineStyle, EOutlineColor, EOutlineOffset, ECounterReset, ECounterIncrement, ECounterSet,
     ELanghand,
     EMargin = ELanghand, EPadding, EBorder, EBorderTop, EBorderRight, EBorderBottom, EBorderLeft, EBorderWidth,
     EBorderStyle, EBorderColor, EBorderRadius, EBackground, EInset, EGap, EPlaceItems, EFlex, EFlexFlow, EListStyle,
-    EOverflow, ETextDecoration, EFont, EScrollMargin, EGridColumn, EGridRow, EGridArea,
+    EOverflow, ETextDecoration, EFont, EScrollMargin, EGridColumn, EGridRow, EGridArea, EOutline,
     EVariable,
     EAnzahl
 };

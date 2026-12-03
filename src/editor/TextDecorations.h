@@ -49,6 +49,9 @@ class TextDecorations : public QQuickPaintedItem {
     //  traegt. Gezeichnet kostet es nur die sichtbaren Zeilen.
     Q_PROPERTY(QColor searchColor READ searchColor WRITE setSearchColor NOTIFY styleChanged)
     Q_PROPERTY(bool showSearch READ showSearch WRITE setShowSearch NOTIFY styleChanged)
+    //  Solange der Faden laedt: graue Balken fuer so viele Zeilen (0 = aus), gemalt nur die sichtbaren.
+    Q_PROPERTY(int placeholderLines READ placeholderLines WRITE setPlaceholderLines NOTIFY placeholderLinesChanged)
+    Q_PROPERTY(QColor placeholderColor READ placeholderColor WRITE setPlaceholderColor NOTIFY styleChanged)
 
 public:
     explicit TextDecorations(QQuickItem* parent = nullptr);
@@ -98,6 +101,10 @@ public:
     void   setSearchColor(const QColor& c);
     bool   showSearch() const { return m_showSearch; }
     void   setShowSearch(bool v);
+    int    placeholderLines() const { return m_placeholderLines; }
+    void   setPlaceholderLines(int n);
+    QColor placeholderColor() const { return m_placeholderColor; }
+    void   setPlaceholderColor(const QColor& c);
 
     //  Suchbegriff der Leiste - nur dafuer, eine zugeklappte Stelle mit Treffer
     //  zu markieren. Leer = nichts markieren.
@@ -118,6 +125,7 @@ signals:
     void problemsItemChanged();
     void viewChanged();
     void styleChanged();
+    void placeholderLinesChanged();
 
 private:
     QTextDocument* doc() const;
@@ -129,6 +137,7 @@ private:
     void zeichneKlammern(QPainter* p);
     //  Wellenlinie unter jeder Fundstelle - nur fuer die SICHTBAREN Zeilen.
     void zeichneProbleme(QPainter* p);
+    void zeichnePlatzhalter(QPainter* p);
     //  Rechteck eines einzelnen Zeichens in Sicht-Koordinaten; ungueltig, wenn
     //  es nicht sichtbar ist.
     QRectF zeichenRect(int position) const;
@@ -157,6 +166,8 @@ private:
     QColor m_matchColor   = QColor(255, 210, 80, 120);
     QColor m_searchColor  = QColor(120, 160, 255, 120);
     bool   m_showSearch   = true;
+    int    m_placeholderLines = 0;
+    QColor m_placeholderColor = QColor(255, 255, 255, 30);
 
     //  Die Klammernsuche laeuft ueber bis zu 5 000 Bloecke. Sie darf deshalb
     //  nur laufen, wenn sich wirklich etwas geaendert hat - sonst zahlt jeder

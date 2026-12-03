@@ -121,6 +121,7 @@ signals:
 private:
     void neuAufbauen();
     void starten(const QString& pfad);
+    void zeilenVorab(int generation, int zeilen);
     void hinweise(int generation, const std::shared_ptr<LadeUebergabe>& ueber, int zeilen, bool falten);
     void fertig(int generation, QTextDocument* doc, bool ok);
     void tabBreiteAnwenden();

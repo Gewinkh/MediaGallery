@@ -29,9 +29,12 @@ constexpr std::array<std::string_view, EVariable> kEigNamen = {
     "grid-auto-flow", "order", "align-content", "table-layout", "text-decoration-line",
     "vertical-align", "box-shadow", "transform", "content", "break-inside",
     "break-before", "break-after", "background-clip", "scroll-margin-top", "background-attachment",
+    "outline-width", "outline-style", "outline-color", "outline-offset", "counter-reset", "counter-increment",
+    "counter-set",
     "margin", "padding", "border", "border-top", "border-right", "border-bottom", "border-left", "border-width",
     "border-style", "border-color", "border-radius", "background", "inset", "gap", "place-items", "flex",
     "flex-flow", "list-style", "overflow", "text-decoration", "font", "scroll-margin", "grid-column", "grid-row", "grid-area",
+    "outline",
 };
 
 constexpr int kTiefe = 32;              // @media und :not/:is ineinander
@@ -290,6 +293,7 @@ int langformenVon(uint16_t eig, uint16_t* aus) {
     case EOverflow:       aus[0] = EOverflowX; aus[1] = EOverflowY; return 2;
     case ETextDecoration: aus[0] = ETextDecorationLine; return 1;
     case EScrollMargin:   aus[0] = EScrollMarginTop; return 1;
+    case EOutline:        aus[0] = EOutlineWidth; aus[1] = EOutlineStyle; aus[2] = EOutlineColor; return 3;
     case EGridColumn:     aus[0] = EGridColumnStart; aus[1] = EGridColumnEnd; return 2;
     case EGridRow:        aus[0] = EGridRowStart; aus[1] = EGridRowEnd; return 2;
     case EGridArea:

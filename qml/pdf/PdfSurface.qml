@@ -1008,15 +1008,16 @@ Item {
         onFinished: root.setZoom(to)
     }
     on_ZoomGleitChanged: if (zoomGleiten.running) setZoom(_zoomGleit)
-    function _zoomUm(d) {
-        var ziel = Math.max(0.25, Math.min(4.0, (zoomGleiten.running ? zoomGleiten.to : root.zoom) + d))
+    //  Faktor statt Summand: +0,15 waren bei 25 % ein Sprung um 60 %, bei 400 % nur um 4 %.
+    function _zoomUm(f) {
+        var ziel = Math.max(0.25, Math.min(4.0, (zoomGleiten.running ? zoomGleiten.to : root.zoom) * f))
         zoomGleiten.stop()
         zoomGleiten.from = root.zoom
         zoomGleiten.to = ziel
         zoomGleiten.start()
     }
-    function zoomIn()  { _zoomUm(0.15) }
-    function zoomOut() { _zoomUm(-0.15) }
+    function zoomIn()  { _zoomUm(1.15) }
+    function zoomOut() { _zoomUm(1 / 1.15) }
 
     // Anzeigebreite der aktuellen Seite - spiegelt die Delegate-Formel.
     function _curPageW() {
@@ -1372,8 +1373,8 @@ Item {
     }
     function wheelPages(wheel) {
         if (wheel.modifiers & Qt.ControlModifier) {
-            if (wheel.angleDelta.y > 0) root.zoomIn()
-            else if (wheel.angleDelta.y < 0) root.zoomOut()
+            //  Anteilig je 120: ein feines Rad oder Touchpad liefert viele kleine Ereignisse, jedes zoomte sonst eine Rastung.
+            if (wheel.angleDelta.y !== 0) root._zoomUm(Math.pow(1.15, wheel.angleDelta.y / 120))
             wheel.accepted = true
             return
         }

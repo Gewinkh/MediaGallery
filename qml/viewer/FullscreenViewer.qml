@@ -626,13 +626,14 @@ FocusScope {
 
                 ChromeBtn {
                     id: mapBtn
+                    objectName: "textMapBtn"
                     visible: root._textCtl !== null
                     anchors.verticalCenter: parent.verticalCenter
                     kind: "toc"
-                    active: Editor.minimap
-                    tip: Editor.minimap ? App.uiText(App.language, "EditorMinimapClose")
-                                         : App.uiText(App.language, "EditorMinimapShow")
-                    onActivated: Editor.minimap = !Editor.minimap
+                    active: root._textCtl ? root._textCtl.showMap === true : false
+                    tip: active ? App.uiText(App.language, "EditorMinimapClose")
+                                : App.uiText(App.language, "EditorMinimapShow")
+                    onActivated: if (root._textCtl) root._textCtl.showMap = !root._textCtl.showMap
                 }
                 ChromeBtn {
                     id: previewBtn

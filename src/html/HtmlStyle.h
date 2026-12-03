@@ -67,10 +67,13 @@ struct Stil {
     int32_t rollRand = 0;               // scroll-margin-top
     int32_t flexWachsen = 0, flexSchrumpfen = kQZahl, zIndex = kZAuto;      // flex in 1/65536
     int32_t rahmenBreite[4] = { 3 * kQ, 3 * kQ, 3 * kQ, 3 * kQ };
+    int32_t umrissBreite = 3 * kQ, umrissVersatz = 0;     // outline-width, outline-offset
+    uint32_t umrissFarbe = 0xFF000000u;
     uint32_t schrift = 0, hintergrundBild = 0, schatten = 0, transformation = 0, gridSpalten = 0,
              gridSpalteA = 0, gridSpalteE = 0, gridZeileA = 0, gridZeileE = 0, gridZeilen = 0, gridFlaechen = 0,
              gridAutoZeilen = 0, gridAutoSpalten = 0,
              inhalt = 0;
+    uint32_t zaehlerNeu = 0, zaehlerPlus = 0, zaehlerSetzen = 0;    // counter-reset, -increment, -set in `roh`
     uint32_t hintergrundGroesse = 0, hintergrundLage = 0, hintergrundWdh = 0;   // 0: was `hintergrundBild` traegt
     uint32_t svgFuellung = 0, svgStrich = 0, svgStrichBreite = 0;    // fill, stroke, stroke-width als Text in `roh`
     uint32_t hintergrundFest = 0;       // background-attachment als Liste; 0: alle scroll
@@ -112,6 +115,8 @@ struct Stil {
     uint8_t gridFluss = 0;              // grid-auto-flow: Bit 0 column, Bit 1 dense
     Ausrichtung zeilenVerteilung = Ausrichtung::Normal;    // align-content
     uint8_t tabelleFest = 0, leereZellen = 0;              // table-layout fixed; empty-cells: 1 hide
+    RahmenStil umrissStil = RahmenStil::None;    // outline-style; auto malt wie solid
+    uint8_t freiStil[3] = {};                 // ohne Luecke: memcmp und Hash sehen jedes Byte
 };
 static_assert(std::has_unique_object_representations_v<Stil>, "Stil braucht eine eindeutige Byte-Darstellung");
 

@@ -1,13 +1,16 @@
 #include "editor/TextDecorations.h"
 
 #include "editor/SyntaxScanner.h"
+#include "editor/TextGutter.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QFontMetricsF>
 #include <QPainter>
 #include <QPainterPath>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QVarLengthArray>
 
 namespace mg::editor {
 namespace {
@@ -517,8 +520,45 @@ void TextDecorations::zeichneFundstellen(QPainter* p) {
     p->setRenderHint(QPainter::Antialiasing, aa);
 }
 
+void TextDecorations::setPlaceholderLines(int n) {
+    n = qMax(0, n);
+    if (n == m_placeholderLines) return;
+    m_placeholderLines = n;
+    emit placeholderLinesChanged();
+    update();
+}
+void TextDecorations::setPlaceholderColor(const QColor& c) {
+    if (c == m_placeholderColor) return;
+    m_placeholderColor = c; emit styleChanged(); update();
+}
+
+//  Laenge und Einzug je Zeile aus ihrer Nummer: dieselbe Zeile sieht bei jedem Malen gleich aus, nichts flackert.
+void TextDecorations::zeichnePlatzhalter(QPainter* p) {
+    const QFontMetricsF fm(doc()->defaultFont());
+    const qreal lh = platzhalterZeilenhoehe(*doc());
+    if (lh <= 0) return;
+    const qreal zeichen = fm.horizontalAdvance(u'0');
+    const qreal balken = qMax<qreal>(2.0, qRound(lh * 0.45));
+    const qreal rechts = width() - m_leftPad;
+    const int von = qMax(0, int(m_contentY / lh));
+    const int bis = qMin(m_placeholderLines, int((m_contentY + m_viewportH) / lh) + 1);
+    QVarLengthArray<QRectF, 128> flaechen;
+    for (int i = von; i < bis; ++i) {
+        const quint32 h = quint32(i + 1) * 2654435761u;
+        if ((h >> 7) % 9 == 0) continue;
+        const qreal x = m_leftPad + ((h >> 11) % 3) * 4 * zeichen;
+        const qreal w = qMin((8 + (h >> 15) % 52) * zeichen, rechts - x);
+        if (w <= 0) continue;
+        flaechen.append(QRectF(x, qRound(i * lh - m_contentY + m_topPad + (lh - balken) / 2), w, balken));
+    }
+    p->setPen(Qt::NoPen);
+    p->setBrush(m_placeholderColor);
+    p->drawRects(flaechen.constData(), int(flaechen.size()));
+}
+
 void TextDecorations::paint(QPainter* p) {
     if (!doc()) return;
+    if (m_placeholderLines > 0) { zeichnePlatzhalter(p); return; }
     p->setRenderHint(QPainter::Antialiasing, true);
     //  Zuerst die Fundstellen: sie liegen hinter allem anderen.
     if (m_showSearch) zeichneFundstellen(p);

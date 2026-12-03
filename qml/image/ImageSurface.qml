@@ -284,8 +284,8 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.NoButton
             onWheel: (wheel) => {
-                if (wheel.angleDelta.y > 0) root.zoomIn()
-                else if (wheel.angleDelta.y < 0) root.zoomOut()
+                //  Feine Raeder und Touchpads schicken Bruchteile einer Rastung; jeder Bruchteil zoomt anteilig.
+                if (wheel.angleDelta.y !== 0) root.setDispScale(root.dispScale * Math.pow(1.15, wheel.angleDelta.y / 120))
                 wheel.accepted = true
             }
         }

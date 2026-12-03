@@ -1,0 +1,544 @@
+#include "editor/CodeViewport.h"
+
+#include <QAbstractTextDocumentLayout>
+#include <QGuiApplication>
+#include <QGlyphRun>
+#include <QHash>
+#include <QImage>
+#include <QPainter>
+#include <QQuickTextDocument>
+#include <QRawFont>
+#include <QQuickWindow>
+#include <QSGImageNode>
+#include <QSGRectangleNode>
+#include <QSGTransformNode>
+#include <QStyleHints>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
+#include <QtMath>
+
+#include <algorithm>
+
+namespace mg::editor {
+
+namespace {
+
+//  Vorlauf ober- und unterhalb als Anteil der Sichthoehe: 0,25 hielt 52-55 Bilder/s bei 10 MB Bildern, 1 kostete das Doppelte.
+constexpr qreal kVorlauf = 0.25;
+
+//  Ein gerastertes Stueck eines Blocks und alles, woraus es entstand; weicht eines davon ab, wird neu gerastert.
+struct Teil {
+    QSGImageNode* knoten = nullptr;
+    int revision = -1;
+    QList<QTextLayout::FormatRange> formate;
+    QString preedit;
+    int preeditPos = -1;
+    int zeilen = 0;
+    qreal hoehe = 0;
+    int selVon = -1, selBis = -1;
+    int erste = 0, anzahl = -1;
+    qreal x0 = 0, x1 = 0;
+    QPointF rest;                       // Bruchteil eines Geraetepixels, um den der Text im Bild versetzt liegt
+    int stand = -1;
+    qint64 bytes = 0;
+    bool gesehen = false;
+};
+
+//  Transformknoten als Wurzel: neue Kinder eines schlichten Knotens zeichnete der Software-Renderer ohne die Lage.
+class CodeZeichnung : public QSGTransformNode {
+public:
+    CodeZeichnung() { appendChildNode(bilder); }
+    QSGTransformNode* bilder = new QSGTransformNode;
+    QSGRectangleNode* cursor = nullptr;
+    QHash<const QTextLayout*, Teil> teile;
+    int stand = -1;
+
+    void weg(Teil& t) {
+        if (!t.knoten) return;
+        bilder->removeChildNode(t.knoten);
+        delete t.knoten;
+        t.knoten = nullptr;
+    }
+};
+
+qreal textBreite(const QTextLayout* tl, int erste, int letzte) {
+    qreal b = 0;
+    for (int i = erste; i <= letzte; ++i) {
+        const QTextLine z = tl->lineAt(i);
+        b = qMax(b, z.x() + z.naturalTextWidth());
+    }
+    //  Rand fuer Ueberhang kursiver Zeichen und Akzente.
+    return b > 0 ? b + 2 : 0;
+}
+
+//  Wie Qts Software-Textknoten ueber drawGlyphRun: QTextLayout::draw rastert dieselben Glyphen bis 0,5 px versetzt.
+QList<QRectF> zeichne(QPainter& p, const QTextLayout* tl, int erste, int letzte, QPointF ab, QPointF ecke, int selVon,
+                      int selBis, const QColor& text, const QColor& selFarbe, const QColor& selText) {
+    QList<QRectF> markiert;
+    const QPointF ursprung = ab + tl->position();
+    const QList<QTextLayout::FormatRange> formate = tl->formats();
+    //  Der Vorschlag der Eingabemethode steht im Layout, aber nicht in den Dokumentstellen der Auswahl.
+    const int vorPos = tl->preeditAreaPosition();
+    const int vorLaenge = tl->preeditAreaText().size();
+    auto inLayout = [&](int pos) { return vorLaenge > 0 && pos >= vorPos ? pos + vorLaenge : pos; };
+    if (selVon >= 0) {
+        selVon = inLayout(selVon);
+        selBis = inLayout(selBis);
+    }
+    QList<int> grenzen;
+    for (int i = erste; i <= letzte; ++i) {
+        const QTextLine z = tl->lineAt(i);
+        const int a = z.textStart();
+        const int e = a + z.textLength();
+        if (selVon >= 0 && selVon < e && selBis > a) {
+            const qreal x1 = z.cursorToX(qMax(selVon, a));
+            const qreal x2 = z.cursorToX(qMin(selBis, e));
+            //  Qt fuellt die Markierung wie den Cursor: auf ganze Einheiten der TextArea erweitert, ohne Kantenglaettung.
+            const QRectF r(ursprung.x() + qMin(x1, x2), ursprung.y() + z.y(), qAbs(x2 - x1), z.height());
+            markiert << QRectF(r.translated(ecke).toAlignedRect()).translated(-ecke);
+            p.fillRect(markiert.last(), selFarbe);
+        }
+        grenzen = {a, e};
+        for (const auto& f : formate)
+            for (int g : {f.start, f.start + f.length})
+                if (g > a && g < e) grenzen << g;
+        for (int g : {selVon, selBis})
+            if (g > a && g < e) grenzen << g;
+        std::sort(grenzen.begin(), grenzen.end());
+        grenzen.erase(std::unique(grenzen.begin(), grenzen.end()), grenzen.end());
+        for (qsizetype k = 0; k + 1 < grenzen.size(); ++k) {
+            const int s0 = grenzen[k];
+            QColor farbe = text;
+            for (const auto& f : formate)
+                if (s0 >= f.start && s0 < f.start + f.length && f.format.hasProperty(QTextFormat::ForegroundBrush))
+                    farbe = f.format.foreground().color();
+            if (selVon >= 0 && s0 >= selVon && s0 < selBis && selText.isValid()) farbe = selText;
+            p.setPen(farbe);
+            QList<QGlyphRun> laeufe = z.glyphRuns(s0, grenzen[k + 1] - s0);
+            //  Linien zieht wie bei Qt allein das Format: ein Lauf vor dem Eingabevorschlag trug dessen Unterstreichung mit.
+            for (QGlyphRun& run : laeufe) {
+                run.setUnderline(false);
+                run.setOverline(false);
+                run.setStrikeOut(false);
+                p.drawGlyphRun(ursprung, run);
+            }
+            const QTextLayout::FormatRange* unter = nullptr;
+            for (const auto& f : formate)
+                if (s0 >= f.start && s0 < f.start + f.length && f.format.fontUnderline()) unter = &f;
+            if (unter && !laeufe.isEmpty()) {
+                const QRawFont schrift = laeufe.first().rawFont();
+                const qreal xa = z.cursorToX(s0);
+                const qreal xb = z.cursorToX(grenzen[k + 1]);
+                const QColor linie = unter->format.underlineColor().isValid() ? unter->format.underlineColor() : farbe;
+                const QRectF r(ursprung.x() + qMin(xa, xb), ursprung.y() + z.y() + z.ascent() + schrift.underlinePosition(),
+                               qAbs(xb - xa), qMax<qreal>(1, schrift.lineThickness()));
+                //  Waagrecht auf ganze Einheiten erweitert wie Qts Linien, senkrecht unveraendert (sonst zwei Pixel dick).
+                const qreal links = qFloor(r.left() + ecke.x()) - ecke.x();
+                p.fillRect(QRectF(links, r.top(), qCeil(r.right() + ecke.x()) - ecke.x() - links, r.height()), linie);
+            }
+        }
+    }
+    return markiert;
+}
+
+//  Qt mischt Glyphenkanten nur auf deckendem Grund mit Gammakorrektur (auf durchsichtigem bis 18/255 heller). Darum
+//  wird auf dem echten Hintergrund gerastert und danach je Pixel das durchsichtigste Bild gesucht, das ueber diesem
+//  Grund dieselbe Farbe ergibt: dort pixelgleich, darunterliegende Zeilenmarke und Fuehrungslinien bleiben sichtbar.
+void entmische(QImage& img, QRgb grund, const QList<QRect>& deckend) {
+    const int g[3] = {qRed(grund), qGreen(grund), qBlue(grund)};
+    uchar alpha[3][256];
+    for (int c = 0; c < 3; ++c)
+        for (int v = 0; v < 256; ++v)
+            alpha[c][v] = uchar(v < g[c]   ? (255 * (g[c] - v) + g[c] - 1) / g[c]
+                                : v > g[c] ? (255 * (v - g[c]) + 254 - g[c]) / (255 - g[c])
+                                           : 0);
+    const QRgb voll = grund | 0xff000000u;
+    for (int y = 0; y < img.height(); ++y) {
+        QRgb* z = reinterpret_cast<QRgb*>(img.scanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            const QRgb p = z[x];
+            if (p == voll) {
+                z[x] = 0;
+                continue;
+            }
+            bool bleibt = false;
+            for (const QRect& r : deckend) bleibt |= r.contains(x, y);
+            if (bleibt) continue;
+            const int v[3] = {qRed(p), qGreen(p), qBlue(p)};
+            const int a = qMax(alpha[0][v[0]], qMax(alpha[1][v[1]], alpha[2][v[2]]));
+            int k[3];
+            for (int c = 0; c < 3; ++c) k[c] = qBound(0, v[c] - ((255 - a) * g[c] + 127) / 255, a);
+            z[x] = qRgba(k[0], k[1], k[2], a);
+        }
+    }
+}
+
+}  // namespace
+
+CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents);
+    connect(&m_blink, &QTimer::timeout, this, [this] {
+        m_cursorAn = !m_cursorAn;
+        update();
+    });
+}
+
+CodeViewport::~CodeViewport() {
+    gibTextZurueck();
+}
+
+void CodeViewport::setTextItem(QQuickItem* t) {
+    if (t == m_text) return;
+    for (const auto& c : std::as_const(m_conns)) disconnect(c);
+    m_conns.clear();
+    gibTextZurueck();
+    m_aktiv = false;
+    m_doc = nullptr;
+    m_text = t;
+    emit textItemChanged();
+    pruefeAktiv();
+}
+
+void CodeViewport::itemChange(ItemChange change, const ItemChangeData& value) {
+    QQuickItem::itemChange(change, value);
+    if (change == ItemSceneChange) pruefeAktiv();
+}
+
+//  Nur mit MG_EDITOR_BILDER=1 und nur im Software-Backend; sonst zeichnet Qts TextEdit wie bisher.
+void CodeViewport::pruefeAktiv() {
+    static const bool gewuenscht = qEnvironmentVariableIntValue("MG_EDITOR_BILDER") == 1;
+    if (!gewuenscht) return;
+    QTextDocument* doc = nullptr;
+    QQuickTextDocument* qd = m_text ? m_text->property("textDocument").value<QQuickTextDocument*>() : nullptr;
+    if (qd) doc = qd->textDocument();
+    //  Erst das Fenster kennt das wirklich gewaehlte Backend; die statische Abfrage nannte im Software-Lauf OpenGL.
+    const bool soll = gewuenscht && doc && window()
+                      && window()->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    if (soll == m_aktiv && doc == m_doc) return;
+    for (const auto& c : std::as_const(m_conns)) disconnect(c);
+    m_conns.clear();
+    //  Das Laden tauscht das Dokument der TextArea aus.
+    if (qd) m_conns << connect(qd, &QQuickTextDocument::textDocumentChanged, this, &CodeViewport::pruefeAktiv);
+    gibTextZurueck();
+    m_aktiv = soll;
+    m_doc = soll ? doc : nullptr;
+    if (soll) {
+        m_text->setFlag(ItemHasContents, false);
+        nimmSichtfenster();
+        m_conns << connect(doc, &QTextDocument::contentsChange, this, &CodeViewport::dokumentGeaendert);
+        QAbstractTextDocumentLayout* lay = doc->documentLayout();
+        m_conns << connect(lay, &QAbstractTextDocumentLayout::update, this, &CodeViewport::dokumentGeaendert)
+                << connect(lay, &QAbstractTextDocumentLayout::updateBlock, this, &CodeViewport::dokumentGeaendert)
+                << connect(lay, &QAbstractTextDocumentLayout::documentSizeChanged, this,
+                           &CodeViewport::dokumentGeaendert);
+        const QMetaObject* mo = m_text->metaObject();
+        auto an = [&](const char* name, const char* slot) {
+            const QMetaProperty p = mo->property(mo->indexOfProperty(name));
+            const QMetaMethod ziel = metaObject()->method(metaObject()->indexOfSlot(slot));
+            if (p.hasNotifySignal()) m_conns << connect(m_text, p.notifySignal(), this, ziel);
+        };
+        for (const char* name : {"selectionStart", "selectionEnd", "color", "selectionColor", "selectedTextColor"})
+            an(name, "readText()");
+        for (const char* name : {"cursorRectangle", "cursorVisible", "cursorDelegate"}) an(name, "readCursor()");
+        //  Schrift und Umbruchbreite aendern die Glyphen, ohne dass sich Text oder Formate eines Blocks aendern.
+        m_conns << connect(m_text, &QQuickItem::widthChanged, this, &CodeViewport::neuerStand);
+        const int schrift = mo->indexOfProperty("font");
+        if (schrift >= 0 && mo->property(schrift).hasNotifySignal())
+            m_conns << connect(m_text, mo->property(schrift).notifySignal(), this,
+                               metaObject()->method(metaObject()->indexOfSlot("neuerStand()")));
+        readText();
+        readCursor();
+    } else {
+        m_blink.stop();
+    }
+    neuerStand();
+    emit activeChanged();
+}
+
+//  Die TextArea zeichnet nicht mehr, ihr gezeichneter Bereich bleibt also stehen: beobachtete sie das Sichtfenster
+//  weiter, riefe jeder Bildlaufschritt updateWholeDocument und damit einen Gang ueber alle Bloecke (invalidateFontCaches).
+void CodeViewport::nimmSichtfenster() {
+    if (!m_aktiv || !m_text || !(m_text->flags() & ItemObservesViewport)) return;
+    m_text->setFlag(ItemObservesViewport, false);
+    m_sichtGenommen = true;
+}
+
+void CodeViewport::gibTextZurueck() {
+    if (m_aktiv && m_text) {
+        if (m_sichtGenommen) m_text->setFlag(ItemObservesViewport, true);
+        m_text->setFlag(ItemHasContents, true);
+    }
+    m_sichtGenommen = false;
+}
+
+void CodeViewport::neuerStand() {
+    ++m_stand;
+    m_schmutz = true;
+    follow(true);
+    update();
+}
+
+void CodeViewport::dokumentGeaendert() {
+    m_schmutz = true;
+    update();
+}
+
+void CodeViewport::readText() {
+    if (!m_text) return;
+    m_selVon = m_text->property("selectionStart").toInt();
+    m_selBis = m_text->property("selectionEnd").toInt();
+    const QColor text = m_text->property("color").value<QColor>();
+    const QColor sel = m_text->property("selectionColor").value<QColor>();
+    const QColor selText = m_text->property("selectedTextColor").value<QColor>();
+    if (text != m_textFarbe || sel != m_selFarbe || selText != m_selTextFarbe) ++m_stand;
+    m_textFarbe = text;
+    m_selFarbe = sel;
+    m_selTextFarbe = selText;
+    update();
+}
+
+//  Qts Blinken ist privat; nach jeder Bewegung steht der Cursor wie bei Qt erst eine halbe Periode sichtbar.
+void CodeViewport::readCursor() {
+    if (!m_text) return;
+    m_cursorRect = m_text->property("cursorRectangle").toRectF();
+    m_cursorSichtbar = m_text->property("cursorVisible").toBool();
+    m_eigenerCursor = !m_text->property("cursorDelegate").value<QObject*>();
+    m_cursorAn = true;
+    const int periode = QGuiApplication::styleHints()->cursorFlashTime();
+    if (m_aktiv && m_cursorSichtbar && periode > 0) m_blink.start(periode / 2);
+    else m_blink.stop();
+    update();
+}
+
+void CodeViewport::setBackgroundColor(const QColor& c) {
+    const QColor deckend = c.isValid() ? QColor(c.rgb()) : QColor(Qt::black);
+    if (deckend == m_grund) return;
+    m_grund = deckend;
+    emit backgroundColorChanged();
+    neuerStand();
+}
+
+void CodeViewport::setViewTop(qreal v) {
+    if (qFuzzyCompare(v, m_top)) return;
+    m_top = v;
+    emit viewportChanged();
+    follow(false);
+}
+
+void CodeViewport::setViewHeight(qreal v) {
+    if (qFuzzyCompare(v, m_height)) return;
+    m_height = v;
+    emit viewportChanged();
+    follow(false);
+}
+
+void CodeViewport::setViewLeft(qreal v) {
+    if (qFuzzyCompare(v, m_left)) return;
+    m_left = v;
+    emit viewportChanged();
+    follow(false);
+}
+
+void CodeViewport::setViewWidth(qreal v) {
+    if (qFuzzyCompare(v, m_width)) return;
+    m_width = v;
+    emit viewportChanged();
+    follow(false);
+}
+
+//  Der Bereich rueckt erst nach, wenn die Sicht naeher als der halbe Vorlauf an seinen Rand kommt.
+void CodeViewport::follow(bool erzwungen) {
+    if (!m_aktiv || m_height <= 0) return;
+    //  Das Laden setzt das Flag nach dem Dokumenttausch, `setText` setzt es Qt selbst.
+    nimmSichtfenster();
+    const qreal vor = m_height * kVorlauf;
+    const bool senkrecht = m_top - vor / 2 >= m_von && m_top + m_height + vor / 2 <= m_bis;
+    const bool waagrecht = m_left - m_width / 2 >= m_hVon && m_left + m_width * 1.5 <= m_hBis;
+    if (!erzwungen && senkrecht && waagrecht) return;
+    if (erzwungen || !senkrecht) {
+        m_von = m_top - vor;
+        m_bis = m_top + m_height + vor;
+    }
+    if (erzwungen || !waagrecht) {
+        m_hVon = m_left - m_width;
+        m_hBis = m_left + 2 * qMax<qreal>(m_width, 1);
+    }
+    update();
+}
+
+QVariantMap CodeViewport::stats() const {
+    return {{QStringLiteral("active"), m_aktiv},
+            {QStringLiteral("built"), m_gebaut.load()},
+            {QStringLiteral("liveBytes"), m_lebend.load()}};
+}
+
+QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
+    QTextDocument* doc = m_doc;
+    if (!m_aktiv || !doc || !m_text || !window() || m_bis < m_von) {
+        delete old;
+        m_lebend = 0;
+        return nullptr;
+    }
+    auto* w = old ? static_cast<CodeZeichnung*>(old) : new CodeZeichnung;
+    if (w->stand != m_stand) {
+        for (Teil& t : w->teile) w->weg(t);
+        w->teile.clear();
+        w->stand = m_stand;
+    }
+    const bool pruefen = m_schmutz;
+    m_schmutz = false;
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    //  Qt rastert Glyphen auf Bruchteile eines Pixels genau in der Szene; liegt die Ansicht waagrecht krumm (Breite der
+    //  Faltleiste), sass jedes Bild sonst bis 0,5 px neben Qts Text. Senkrecht rundet Qt die Grundlinie ohnehin.
+    const qreal sx = mapToScene(QPointF(0, 0)).x() * dpr;
+    const qreal fx = sx - qFloor(sx);
+    const QPointF pad(m_text->property("leftPadding").toReal(), m_text->property("topPadding").toReal());
+    QAbstractTextDocumentLayout* lay = doc->documentLayout();
+
+    //  Start beim ersten Block des letzten Bilds; ein weiter Sprung fragt das Layout statt Block fuer Block zu laufen.
+    QTextBlock b = doc->findBlockByNumber(qBound(0, m_erster, doc->blockCount() - 1));
+    if (!b.isValid()) b = doc->begin();
+    if (qAbs(lay->blockBoundingRect(b).top() + pad.y() - m_von) > 20 * qMax<qreal>(m_height, 1)) {
+        const int pos = lay->hitTest(QPointF(0, qMax<qreal>(0, m_von - pad.y())), Qt::FuzzyHit);
+        if (pos >= 0) b = doc->findBlock(pos);
+    }
+    while (b.previous().isValid() && lay->blockBoundingRect(b.previous()).bottom() + pad.y() > m_von) b = b.previous();
+    while (b.next().isValid() && lay->blockBoundingRect(b).bottom() + pad.y() < m_von) b = b.next();
+    m_erster = b.blockNumber();
+
+    for (Teil& t : w->teile) t.gesehen = false;
+    const qreal bereich = m_bis - m_von;
+    for (; b.isValid(); b = b.next()) {
+        if (!b.isVisible()) continue;
+        QTextLayout* tl = b.layout();
+        if (!tl || tl->lineCount() == 0) continue;
+        const QRectF r = lay->blockBoundingRect(b);
+        if (r.top() + pad.y() > m_bis) break;
+        if (r.bottom() + pad.y() < m_von) continue;
+        const QPointF lp = tl->position();
+        //  Ein riesiger umbrochener Absatz rastert nur seine Zeilen im Bereich.
+        const int n = tl->lineCount();
+        int erste = 0;
+        int anzahl = -1;
+        if (r.height() > bereich) {
+            const qreal y0 = pad.y() + lp.y();
+            while (erste < n && y0 + tl->lineAt(erste).rect().bottom() < m_von) ++erste;
+            int letzte = erste;
+            while (letzte < n && y0 + tl->lineAt(letzte).y() <= m_bis) ++letzte;
+            anzahl = letzte - erste;
+            if (anzahl <= 0) continue;
+        }
+        const int letzte = anzahl < 0 ? n - 1 : erste + anzahl - 1;
+        //  Eine Zeile breiter als der waagrechte Bereich rastert nur den Teil darin.
+        qreal x0 = 0;
+        qreal x1 = textBreite(tl, erste, letzte);
+        const qreal bx = pad.x() + lp.x();
+        if (bx + x1 > m_hBis || bx < m_hVon) {
+            x0 = qMax<qreal>(0, m_hVon - bx);
+            x1 = qMin(x1, m_hBis - bx);
+        }
+        if (x1 - x0 < 0.5) continue;
+        const int pos = b.position();
+        int von = qMax(m_selVon, pos) - pos;
+        int bis = qMin(m_selBis, pos + b.length()) - pos;
+        if (bis <= von) von = bis = -1;
+
+        const qreal yA = tl->lineAt(erste).y();
+        const qreal yB = tl->lineAt(letzte).y() + tl->lineAt(letzte).height();
+        const QRectF logisch(bx + x0, pad.y() + lp.y() + yA, x1 - x0, yB - yA);
+        const QPoint d0(qFloor(logisch.left() * dpr + fx), qFloor(logisch.top() * dpr));
+        const QPoint d1(qCeil(logisch.right() * dpr + fx), qCeil(logisch.bottom() * dpr));
+        const QPointF rest(logisch.left() * dpr + fx - d0.x(), logisch.top() * dpr - d0.y());
+        const QPointF ecke((d0.x() - fx) / dpr, d0.y() / dpr);
+
+        Teil& t = w->teile[tl];
+        bool neu = !t.knoten || t.selVon != von || t.selBis != bis || t.erste != erste || t.anzahl != anzahl
+                   || !qFuzzyCompare(1 + t.x0, 1 + x0) || !qFuzzyCompare(1 + t.x1, 1 + x1)
+                   || qAbs(t.rest.x() - rest.x()) > 1e-3 || qAbs(t.rest.y() - rest.y()) > 1e-3;
+        if (!neu && pruefen)
+            neu = t.revision != b.revision() || t.zeilen != n || !qFuzzyCompare(1 + t.hoehe, 1 + r.height())
+                  || t.preeditPos != tl->preeditAreaPosition() || t.preedit != tl->preeditAreaText()
+                  || t.formate != tl->formats();
+        t.gesehen = true;
+        const QRectF ziel(ecke, QSizeF(QSize(d1.x() - d0.x(), d1.y() - d0.y())) / dpr);
+        if (!neu) {
+            if (t.knoten->rect() != ziel) t.knoten->setRect(ziel);
+            continue;
+        }
+        w->weg(t);
+        QImage img(qMax(1, d1.x() - d0.x()), qMax(1, d1.y() - d0.y()), QImage::Format_ARGB32_Premultiplied);
+        img.setDevicePixelRatio(dpr);
+        img.fill(m_grund);
+        QList<QRectF> markiert;
+        {
+            QPainter p(&img);
+            markiert = zeichne(p, tl, erste, letzte, pad - ecke, ecke, von, bis, m_textFarbe, m_selFarbe, m_selTextFarbe);
+        }
+        //  Eine deckende Auswahl verdeckt wie bei Qt, was darunter liegt.
+        QList<QRect> deckend;
+        if (m_selFarbe.alpha() == 255)
+            for (const QRectF& r : std::as_const(markiert))
+                deckend << QRectF(r.topLeft() * dpr, r.size() * dpr).toAlignedRect();
+        entmische(img, m_grund.rgb(), deckend);
+        auto* k = window()->createImageNode();
+        k->setTexture(window()->createTextureFromImage(img));
+        k->setOwnsTexture(true);
+        k->setFiltering(QSGTexture::Nearest);
+        k->setRect(ziel);
+        w->bilder->appendChildNode(k);
+        t.knoten = k;
+        t.revision = b.revision();
+        t.formate = tl->formats();
+        t.preedit = tl->preeditAreaText();
+        t.preeditPos = tl->preeditAreaPosition();
+        t.zeilen = n;
+        t.hoehe = r.height();
+        t.selVon = von;
+        t.selBis = bis;
+        t.erste = erste;
+        t.anzahl = anzahl;
+        t.x0 = x0;
+        t.x1 = x1;
+        t.rest = rest;
+        t.bytes = img.sizeInBytes();
+        ++m_gebaut;
+    }
+    qint64 lebend = 0;
+    for (auto it = w->teile.begin(); it != w->teile.end();) {
+        if (it->gesehen) {
+            lebend += it->bytes;
+            ++it;
+            continue;
+        }
+        w->weg(*it);
+        it = w->teile.erase(it);
+    }
+    m_lebend = lebend;
+
+    //  Qt zeichnet den Cursor in der Textfarbe.
+    const bool cursor = m_eigenerCursor && m_cursorSichtbar && m_cursorAn && m_cursorRect.height() > 0;
+    if (cursor) {
+        if (!w->cursor) {
+            w->cursor = window()->createRectangleNode();
+            w->appendChildNode(w->cursor);
+        }
+        //  Qt fuellt das auf ganze Einheiten erweiterte Rechteck ohne Kantenglaettung: deckt die Pixel, deren Mitte darin
+        //  liegt (bei 1 px Breite an krummer Stelle zwei). Hier ebenso, auf das Pixelraster der Szene gelegt.
+        const QRectF c(m_cursorRect.toAlignedRect());
+        const QPointF sz = mapToScene(QPointF(0, 0)) * dpr;
+        auto px = [](qreal v) { return qCeil(v - 0.5); };
+        const int x0 = px(sz.x() + c.left() * dpr), x1 = px(sz.x() + c.right() * dpr);
+        const int y0 = px(sz.y() + c.top() * dpr), y1 = px(sz.y() + c.bottom() * dpr);
+        w->cursor->setRect(QRectF((x0 - sz.x()) / dpr, (y0 - sz.y()) / dpr, qMax(1, x1 - x0) / dpr,
+                                  qMax(1, y1 - y0) / dpr));
+        w->cursor->setColor(m_textFarbe);
+    } else if (w->cursor) {
+        w->removeChildNode(w->cursor);
+        delete w->cursor;
+        w->cursor = nullptr;
+    }
+    return w;
+}
+
+}  // namespace mg::editor
