@@ -137,11 +137,16 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Improvement**: **Text editor**: Resizing large wrapped files no longer freezes the interface. Text keeps its position, and the overview opens instantly without hiding content.
-- **Improvement**: **Text editor**: Large files display line-number placeholders and a loading indicator while processing.
-- **Improvement**: **Zooming**: Image and PDF zoom now responds smoothly to fine mouse-wheel and touchpad movements. PDF zooming also stays smooth with many notes.
-- **Improvement**: **PDF**: Zoom steps now use consistent relative scaling.
-- **Improvement**: **HTML**: Rounded corners, inner outlines and CSS-defined step numbers are now rendered correctly.
+- **Fix**: **Markdown**: Reopening large files no longer displays them in a narrow column while loading.
+- **Fix**: **Split screen**: Opening or closing files in one half no longer affects the other half.
+- **Improvement**: **Gallery**: Tiles now reflow continuously while dragging the split divider.
+- **Change**: **Text editor**: Shift+mouse wheel now scrolls horizontally in the expected direction.
+- **Fix**: **Text editor**: Improved cursor tracking, line highlighting, horizontal scrolling and handling of clicks near folded or hidden lines.
+- **Improvement**: **Text editor**: The overview can now be navigated across the entire file, with more accurate dragging and click positioning.
+- **Improvement**: **Text editor**: Large files now resize and reflow more smoothly, with immediate responses when closing the overview, typing, undoing or folding.
+- **Improvement**: **Text editor**: Scrolling large files is smoother in software mode thanks to optimized text rendering.
+- **Improvement**: **Markdown**: Large documents now reflow smoothly during split resizing in both formatted and editable views, including tables.
+- **Fix**: **Text editor**: Closing the overview restores the full text width without leaving an empty gap.
 
 ---
 

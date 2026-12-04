@@ -4,6 +4,9 @@
 #include <QColor>
 #include <QQuickPaintedItem>
 #include <QQuickTextDocument>
+#include <QTextBlock>
+
+#include <vector>
 
 // Zeigt die ganze Datei als farbige Balken, nicht als Text - bei drei Pixel Zeilenhoehe
 // waere Text unlesbar und teuer. Die Farben kommen aus den Bloecken des Faerbers
@@ -19,6 +22,8 @@ class TextMinimap : public QQuickPaintedItem {
     Q_PROPERTY(qreal contentY READ contentY WRITE setContentY NOTIFY viewChanged)
     Q_PROPERTY(qreal viewportHeight READ viewportHeight WRITE setViewportHeight NOTIFY viewChanged)
     Q_PROPERTY(qreal contentHeight READ contentHeight WRITE setContentHeight NOTIFY viewChanged)
+    //  Abstand des Dokuments vom Anfang des Inhalts (Polsterung der TextArea).
+    Q_PROPERTY(qreal topPadding READ topPadding WRITE setTopPadding NOTIFY viewChanged)
 
     Q_PROPERTY(QColor backgroundColor READ backgroundColor WRITE setBackgroundColor NOTIFY styleChanged)
     Q_PROPERTY(QColor textColor READ textColor WRITE setTextColor NOTIFY styleChanged)
@@ -44,6 +49,8 @@ public:
     void  setViewportHeight(qreal v);
     qreal contentHeight() const { return m_contentH; }
     void  setContentHeight(qreal v);
+    qreal topPadding() const { return m_textOben; }
+    void  setTopPadding(qreal v);
 
     QColor backgroundColor() const { return m_background; }
     void   setBackgroundColor(const QColor& c);
@@ -74,16 +81,26 @@ protected:
 
 private:
     QTextDocument* doc() const;
-    //  Wie weit die Spalte selbst verschoben ist, wenn die Datei nicht hineinpasst.
-    qreal spaltenVersatz() const;
+    //  Sichtfenster in der Spalte bei Rollstand `c`: Oberkante und Hoehe auf dem Schirm, dazu wie weit die Spalte selbst
+    //  verschoben ist, wenn die Datei nicht hineinpasst.
+    struct Lage {
+        qreal oben = 0, hoch = 0, versatz = 0;
+    };
+    Lage lage(qreal c) const;
+    //  Inhaltskoordinate -> Spaltenkoordinate (ohne Versatz) und zurueck, ueber die echten Blocklagen.
+    qreal spalteBei(qreal inhaltY) const;
+    qreal inhaltBei(qreal spalteY) const;
+    QTextBlock sichtbarerBlock(int rang) const;
     //  Sichtbare Bloecke, aus dem Zwischenspeicher.
     int   sichtbareAnzahl() const;
-    void  anKlickScrollen(qreal y);
+    void  ziehen(qreal y);
 
     QQuickTextDocument* m_quickDoc = nullptr;
     qreal  m_contentY = 0;
     qreal  m_viewportH = 0;
     qreal  m_contentH = 0;
+    qreal  m_textOben = 0;
+    qreal  m_griff = 0;   // Abstand des Zeigers von der Oberkante des Sichtfensters beim Ziehen
     QColor m_background    = QColor(20, 24, 29);
     QColor m_textColor     = QColor(216, 222, 233);
     QColor m_viewportColor = QColor(255, 255, 255, 28);
@@ -95,6 +112,8 @@ private:
     //  Scrollen waere ein Durchgang ueber 200 000 Bloecke je Bild zu teuer.
     mutable int  m_sichtbar = 0;
     mutable bool m_zaehlungAlt = true;
+    //  Blocknummern der sichtbaren Bloecke, nur solange etwas zugeklappt ist; sonst ist der Rang die Nummer.
+    mutable std::vector<int> m_sichtbare;
 };
 
 }  // namespace mg::editor

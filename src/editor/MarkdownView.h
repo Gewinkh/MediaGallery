@@ -9,7 +9,11 @@
 #include <QThreadPool>
 #include <QVariantMap>
 #include <atomic>
+#include <deque>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <vector>
 #include <QColor>
 #include <QElapsedTimer>
 #include <QQuickItem>
@@ -18,6 +22,7 @@
 
 #include "core/PdfVorschau.h"
 #include "editor/MarkdownPdf.h"
+#include "editor/MarkdownRender.h"
 
 
 // MarkdownView - gerenderte Markdown-Ansicht je Kachel: baut das Dokument im Arbeitsfaden, schreibt nie.
@@ -52,6 +57,22 @@ private:
     void geheZu(int first, int end);
 };
 
+// Breitenvorschau, solange das Dokument noch fuer die alte Breite ausgelegt ist: je Abschnitt alte und neue Lage, von
+// oben nach unten. Dazwischen bleiben die Abstaende, ausserhalb gilt die Verschiebung des naechsten Abschnitts.
+struct UmbruchVorschau {
+    struct Stufe {
+        qreal altOben, altUnten, neuOben, neuUnten;
+    };
+    qreal dw = 0;
+    QList<Stufe> stufen;
+    QHash<int, QList<qreal>> spalten;   // Tabellennummer -> senkrechte Linien, wenn ihre Spalten mitfliessen
+    qreal abbilden(qreal y) const { return umrechnen(y, false); }
+    qreal zurueck(qreal y) const { return umrechnen(y, true); }
+    QRectF abbilden(const QRectF& r, bool mitBreite) const;
+private:
+    qreal umrechnen(qreal y, bool zurueck) const;
+};
+
 class MarkdownView : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
@@ -67,6 +88,12 @@ class MarkdownView : public QObject {
     Q_PROPERTY(QVariantMap frontMatterBox READ frontMatterBox NOTIFY decorationsChanged)
     Q_PROPERTY(QAbstractItemModel* codeBoxes READ codeBoxes CONSTANT)
     Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
+    //  Breite, fuer die das naechste Dokument ausgelegt wird, und die, fuer die das gezeigte ausgelegt ist (0 = keins).
+    Q_PROPERTY(qreal targetWidth READ targetWidth WRITE setTargetWidth NOTIFY targetWidthChanged)
+    Q_PROPERTY(qreal layoutWidth READ layoutWidth WRITE setLayoutWidth NOTIFY layoutWidthChanged)
+    Q_PROPERTY(int umbruchStand READ umbruchStand NOTIFY umbruchChanged)
+    //  Hoehe des alten Dokuments, solange beim Einhaengen getauscht wird: die Rolle kappt ihren Stand sonst am Platzhalter.
+    Q_PROPERTY(qreal haltHoehe READ haltHoehe NOTIFY haltHoeheChanged)
 
 public:
     explicit MarkdownView(QObject* parent = nullptr);
@@ -92,6 +119,17 @@ public:
 
     Q_INVOKABLE void setViewport(qreal top, qreal height) { m_boxes.setViewport(top, height); }
     Q_INVOKABLE void reload();
+    qreal targetWidth() const { return m_targetWidth; }
+    void setTargetWidth(qreal w);
+    qreal layoutWidth() const { return m_layoutWidth; }
+    //  Legt im GUI-Faden neu aus; fuer kleine Dokumente. Grosse gehen ueber `relayout`.
+    void setLayoutWidth(qreal w);
+    //  Baut im Arbeitsfaden neu fuer `targetWidth`; bis dahin zeigt `MarkdownViewport` die Vorschau.
+    Q_INVOKABLE void relayout();
+    int umbruchStand() const { return m_umbruchStand; }
+    qreal haltHoehe() const { return m_haltHoehe; }
+    const UmbruchVorschau* umbruch() const { return m_umbruch.stufen.isEmpty() ? nullptr : &m_umbruch; }
+    void setUmbruch(UmbruchVorschau u);
     Q_INVOKABLE void toggleDetails(int id);
     //  { kind: details|anchor|file|url|none, id, position, path, url }; relativ gilt ab dem Ordner der Datei.
     Q_INVOKABLE QVariantMap resolveLink(const QString& href) const;
@@ -117,6 +155,10 @@ signals:
     void stateChanged();
     void decorationsChanged();
     void exportingChanged();
+    void targetWidthChanged();
+    void layoutWidthChanged();
+    void umbruchChanged();
+    void haltHoeheChanged();
     //  Kein Parameter namens `print`: er verdeckt in QML die gleichnamige Funktion.
     void pdfPagesCounted(int pages);
     void pdfPreviewReady(const QString& path, int pages);
@@ -127,6 +169,13 @@ private:
     QPointer<QQuickTextDocument> m_quickDoc;
     //  Das zuletzt uebergebene Dokument. Kind der TextEdit, damit es nie vor ihr stirbt.
     QPointer<md::RenderedDocument> m_ownDoc;
+    //  Steht beim Einhaengen kurz in der TextEdit, damit sie die neue Breite nicht am alten Dokument auslegt.
+    QPointer<QTextDocument> m_platzhalter;
+    qreal m_targetWidth = 0;
+    qreal m_layoutWidth = 0;
+    UmbruchVorschau m_umbruch;
+    int m_umbruchStand = 0;
+    qreal m_haltHoehe = 0;
     MarkdownCodeBoxes m_boxes;
     QList<md::TableGrid> m_grids;
     bool m_busy = false;
@@ -157,6 +206,9 @@ private:
     void adopt(md::RenderedDocument* doc, int generation, const QString& text, bool readFile, bool ok,
                bool truncated);
     void updateBoxes(bool neu);
+    //  Die Kaesten in Dokumentlage; die Vorschau bildet sie je Bild ab, ohne die Bloecke neu zu fragen.
+    QList<MarkdownCodeBoxes::Box> m_kaesten;
+    void kaestenAbbilden(bool neu);
     int anchorPosition(const QString& name) const;
 };
 
@@ -191,6 +243,7 @@ protected:
 private:
     QPointer<MarkdownView> m_view;
     QMetaObject::Connection m_conn;
+    QMetaObject::Connection m_connUmbruch;
     qreal m_top = 0;
     qreal m_height = 0;
     //  Gebauter Bereich: erst wenn das Fenster ihn verlaesst, entstehen die Linien neu.
@@ -227,16 +280,27 @@ public:
     void  setViewHeight(qreal v);
     int moves() const { return m_moves; }
     int blockCount() const { return int(m_bloecke.size()); }
+    //  Nach einem neuen Dokument: um wie viel die Zeile, die oben stand, jetzt tiefer liegt; die Rolle gleicht es aus.
+    //  0, solange die Vorschau weiterlaeuft. Liest den Anker nur einmal.
+    Q_INVOKABLE qreal ankerVersatz();
+    Q_INVOKABLE void ankerVerwerfen() { m_ankerPos = -1; }
+    //  Fuer Pruefungen: Zeichen am oberen Rand und ob gerade die Vorschau zeichnet, mit welcher Breite.
+    Q_INVOKABLE bool vorschauAktiv() const { return !m_abschnitte.empty(); }
+    Q_INVOKABLE qreal vorschauBreite() const { return m_gezeichnetDw; }
 
 signals:
     void viewChanged();
     void textItemChanged();
     void viewportChanged();
     void movesChanged();
+    //  Die Vorschau endet ohne neues Dokument (Breite zurueck): die Rolle verschiebt um `dy`.
+    void ankerVerschoben(qreal dy);
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
     bool childMouseEventFilter(QQuickItem* item, QEvent* e) override;
+    void geometryChange(const QRectF& neu, const QRectF& alt) override;
+    void updatePolish() override;
 
 private slots:
     void readText();
@@ -246,7 +310,37 @@ private:
         QTextBlock block;
         QPointF pos;
         int nummer;
+        QTextLayout* tl = nullptr;   // Vorschau; sonst das Blocklayout
     };
+    //  Breitenvorschau: Abschnitte um den Anker, fuer die neue Breite gebrochen. Ein Abschnitt ist ein Block, eine
+    //  Tabellenzeile, deren Spalten mitfliessen, oder eine ganze starre Tabelle; Bilder und feste Zeilen ruecken nur.
+    struct Zelle {
+        QTextBlock block;
+        std::unique_ptr<QTextLayout> tl;
+        QPointF versatz;   // zur Oberkante des Abschnitts
+    };
+    struct Abschnitt {
+        QTextBlock erster, letzter;
+        qreal altOben = 0, altUnten = 0, neuOben = 0, neuHoehe = 0;
+        std::unique_ptr<QTextLayout> tl;
+        std::vector<Zelle> zellen;
+        const QTextTable* tabelle = nullptr;
+    };
+    //  Je Tabelle und Dokument einmal vermessen; Kanten und Breiten der Spalten bei der Vorschaubreite `dw`.
+    struct Tabelle {
+        std::optional<md::TabellenSpalten> spalten;
+        qreal dw = std::numeric_limits<qreal>::quiet_NaN();
+        QList<qreal> links, inhalt;
+        bool fliesst = false;
+    };
+    std::deque<Abschnitt> m_abschnitte;
+    QHash<const QTextTable*, Tabelle> m_tabellen;
+    int m_ankerPos = -1;       // Zeichen, dessen Zeile oben in der Vorschau bei m_ankerY steht
+    qreal m_ankerY = 0;
+    qreal m_ankerTop = 0;      // Rollstand beim Setzen: erst wer rollt, verlegt den Anker
+    qreal m_vorschauDw = 0;
+    qreal m_gezeichnetDw = 0;
+    bool m_vorschauFaellig = false;
     QPointer<MarkdownView> m_view;
     QPointer<QQuickItem> m_text;
     QList<QMetaObject::Connection> m_conns;
@@ -272,6 +366,14 @@ private:
     int naechsteStelle(QPointF p) const;
     void follow(bool erzwungen);
     void sammle(const md::RenderedDocument& doc);
+    void rahmenLesen(const md::RenderedDocument& doc);
+    bool vorschau() const;
+    void vorschauSammle(const md::RenderedDocument& doc);
+    Abschnitt abschnitt(const md::RenderedDocument& doc, const QTextBlock& b, qreal dw);
+    const Tabelle& tabelle(const QTextTable* t, qreal dw);
+    Abschnitt tabellenZeile(const md::RenderedDocument& doc, const QTextTable* t, const Tabelle& tab, int zeile) const;
+    void ankerSetzen(const md::RenderedDocument& doc, qreal y, const UmbruchVorschau* bisher);
+    qreal zeileOben(const md::RenderedDocument& doc, int pos) const;
 };
 
 }  // namespace mg::editor

@@ -858,6 +858,161 @@ QRectF codeBoxRect(const RenderedDocument& doc, const CodeBox& box) {
     return QRectF(links, top, oben.width() + 2 * box.padding, unten.bottom() + box.padding - top);
 }
 
+namespace {
+// Was die Vorschau wie Qt umbrechen kann: ausgelegt, schlichte Zeilenhoehe, umbrechbar, ohne Bild.
+bool kopierbar(const QTextBlock& b, bool zelle) {
+    const QTextLayout* alt = b.isVisible() ? b.layout() : nullptr;
+    if (!alt || alt->lineCount() == 0) return false;
+    const QTextBlockFormat bf = b.blockFormat();
+    if (bf.lineHeightType() != QTextBlockFormat::SingleHeight || bf.nonBreakableLines()) return false;
+    const QTextOption::WrapMode umbruch = alt->textOption().wrapMode();
+    if (umbruch == QTextOption::NoWrap || umbruch == QTextOption::ManualWrap) return false;
+    if (!zelle && qobject_cast<QTextTable*>(b.document()->frameAt(b.position()))) return false;
+    return !b.text().contains(QChar::ObjectReplacementCharacter);
+}
+}  // namespace
+
+std::unique_ptr<QTextLayout> vorschauLayout(const QTextBlock& b, bool zelle) {
+    if (!kopierbar(b, zelle)) return nullptr;
+    const QTextLayout* alt = b.layout();
+    const QString text = b.text();
+    auto tl = std::make_unique<QTextLayout>(text, b.document()->defaultFont());
+    //  Je Stueck die Schrift aus dem Zeichenformat und die Farbe aus dem Farbbereich darueber, ohne Ueberlappung: Qts
+    //  Textknoten las sich ueberlagernde Bereiche als Grundfarbe. Verweise und Toenungen der Zeichenformate zeichnete
+    //  das Blocklayout nicht, die Kopie also auch nicht.
+    const QList<QTextLayout::FormatRange> farben = alt->formats();
+    QList<QTextLayout::FormatRange> f;
+    qsizetype k = 0;
+    for (auto it = b.begin(); !it.atEnd(); ++it) {
+        const QTextFragment frag = it.fragment();
+        const QTextCharFormat cf = frag.charFormat();
+        const int start = frag.position() - b.position();
+        QTextCharFormat form;
+        form.setFont(cf.font(), QTextCharFormat::FontPropertiesSpecifiedOnly);
+        if (cf.hasProperty(QTextFormat::TextVerticalAlignment)) form.setVerticalAlignment(cf.verticalAlignment());
+        while (k < farben.size() && farben[k].start + farben[k].length <= start) ++k;
+        if (k < farben.size() && farben[k].start <= start) form.merge(farben[k].format);
+        f.append({start, frag.length(), form});
+    }
+    tl->setFormats(f);
+    tl->setTextOption(alt->textOption());
+    tl->setCacheEnabled(true);
+    return tl;
+}
+
+qreal vorschauBrechen(QTextLayout& tl, const QTextBlock& b, qreal dw) {
+    const QTextLayout* alt = b.layout();
+    const QTextLine erste = alt->lineAt(0);
+    const QTextLine folge = alt->lineCount() > 1 ? alt->lineAt(1) : erste;
+    qreal y = erste.y();
+    tl.beginLayout();
+    for (int i = 0;; ++i) {
+        QTextLine z = tl.createLine();
+        if (!z.isValid()) break;
+        const QTextLine& vorbild = i == 0 ? erste : folge;
+        z.setLeadingIncluded(erste.leadingIncluded());
+        z.setLineWidth(qMax<qreal>(1, vorbild.width() + dw));
+        z.setPosition(QPointF(vorbild.x(), y));
+        y += z.height();
+    }
+    tl.endLayout();
+    return tl.boundingRect().height();
+}
+
+namespace {
+// Qts Festkomma: abgeschnitten, nicht gerundet; aufrunden auf ganze Pixel wie `QFixed::ceil`. Raender und Abstaende
+// eines Rahmens rundet Qt auf ganze Pixel, die der Zellen nicht.
+int fest(qreal v) { return int(v * 64); }
+int ganz(int v) { return (v + 63) & ~63; }
+int rund(qreal v) { return (fest(v) + 32) & ~63; }
+int rahmenAbzug(const QTextFrameFormat& ff) {
+    return rund(ff.leftMargin()) + rund(ff.rightMargin()) + 2 * (rund(ff.border()) + rund(ff.padding()));
+}
+}  // namespace
+
+std::optional<TabellenSpalten> tabellenSpalten(const QTextTable* t) {
+    const int rows = t->rows();
+    const int cols = t->columns();
+    const QTextTableFormat tf = t->format();
+    if (rows == 0 || cols == 0 || tf.width().type() != QTextLength::VariableLength) return std::nullopt;
+    for (const QTextLength& l : tf.columnWidthConstraints())
+        if (l.type() != QTextLength::VariableLength) return std::nullopt;
+    //  Zellformate setzt der Aufbau je Tabelle fuer alle Zellen gleich (nur die Kopfdaten-Karte, mittig): die erste
+    //  steht fuer alle. Je Zelle gefragt, kostete das bei grossen Tabellen ein spuerbares erstes Bild.
+    const QTextTableCellFormat zf = t->cellAt(0, 0).format().toTableCellFormat();
+    if (zf.hasProperty(QTextFormat::TableCellLeftPadding) || zf.hasProperty(QTextFormat::TableCellRightPadding)
+        || zf.hasProperty(QTextFormat::TableCellTopPadding) || zf.hasProperty(QTextFormat::TableCellBottomPadding)
+        || (zf.verticalAlignment() != QTextCharFormat::AlignNormal && zf.verticalAlignment() != QTextCharFormat::AlignTop))
+        return std::nullopt;
+    const QAbstractTextDocumentLayout* lay = t->document()->documentLayout();
+    TabellenSpalten s;
+    s.innen = 2 * fest(tf.cellPadding());
+    s.minB.fill(64, cols);
+    s.maxB.fill(-1, cols);
+    //  Die Zellen der Reihe nach als Bloecke; ohne verbundene Zellen und mit je einem Block sind es genau rows * cols.
+    const QTextBlock ende = t->lastCursorPosition().block();
+    QTextBlock b = t->firstCursorPosition().block();
+    for (int i = 0;; ++i, b = b.next()) {
+        if (!b.isValid() || i >= rows * cols || !kopierbar(b, true)) return std::nullopt;
+        const int c = i % cols;
+        //  Qt legt jede Zelle erst ohne Grenze aus; kleinste und natuerliche Breite bleiben am Blocklayout stehen
+        //  und gleichen einer eigenen Auslegung ohne Grenze (`tst_markdown`), ohne neu zu formen.
+        const QTextLayout* tl = b.layout();
+        s.minB[c] = ganz(qMax(s.minB[c], fest(tl->minimumWidth()) + s.innen));
+        const int natur = fest(tl->maximumWidth());
+        if (natur > 0) {
+            const int w = s.maxB[c] < 0 ? natur + s.innen : qMax(s.maxB[c], natur + s.innen);
+            s.maxB[c] = ganz(qMax(s.minB[c], w));
+        }
+        if (i < cols) {
+            s.links << lay->blockBoundingRect(b).left();
+            s.inhalt << tl->lineAt(0).width();
+            if (c > 0 && s.links[c] <= s.links[c - 1]) return std::nullopt;
+        }
+        if (b == ende) {
+            if (i + 1 != rows * cols) return std::nullopt;
+            break;
+        }
+    }
+    //  Der Rand der Tabelle zaehlt zweimal: als Rahmen und je Zelle.
+    s.abzug = rahmenAbzug(tf) + cols * 2 * rund(tf.border()) + (cols + 1) * fest(tf.cellSpacing());
+    for (const QTextFrame* f = t->parentFrame(); f; f = f->parentFrame()) s.abzug += rahmenAbzug(f->frameFormat());
+    //  Nur wenn die Rechnung das ausgelegte Dokument trifft; sonst bleibt die Tabelle starr wie zuvor.
+    if (spaltenInhalt(s, t->document()->textWidth()) != s.inhalt) return std::nullopt;
+    return s;
+}
+
+QList<qreal> spaltenInhalt(const TabellenSpalten& s, qreal textBreite) {
+    QList<int> w = s.minB;
+    int rest = fest(textBreite) - s.abzug;
+    for (const int v : s.minB) rest -= v;
+    if (rest > 0) {
+        QList<int> mit;
+        for (int c = 0; c < s.maxB.size(); ++c)
+            if (s.maxB[c] >= 0) mit << c;
+        //  Reihum gleiche Teile bis zur natuerlichen Breite; die Ganzzahlteilung laesst wie bei Qt einen Rest liegen.
+        for (int vorher = rest; rest > 0; vorher = rest) {
+            for (qsizetype k = 0; k < mit.size(); ++k) {
+                const int c = mit[k];
+                const int d = qMin(s.maxB[c] - w[c], rest / int(mit.size() - k));
+                w[c] += d;
+                rest -= d;
+            }
+            if (rest == vorher) break;
+        }
+    }
+    //  Auf ganze Pixel; jede Spalte gleicht nur den Rundungsfehler der vorigen aus, nicht die Summe davor.
+    QList<qreal> o;
+    o.reserve(w.size());
+    int fehler = 0;
+    for (const int v : w) {
+        const int r = (v + fehler + 32) & ~63;
+        fehler = v - r;
+        o << (r - s.innen) / 64.0;
+    }
+    return o;
+}
+
 //  Nur oeffentliche Lagen: eine Zelle ist ihr erster Block plus Innenabstand, die Zeile darunter beginnt eine Linie
 //  tiefer (Zellabstand -1). Spalten aus beiden Kanten jeder Zelle: so stimmt es auch, wenn Qt die Spalten spiegelt.
 TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table) {
@@ -876,15 +1031,23 @@ TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table) {
     qreal unten = feld(rows - 1, 0, true).bottom();
     for (int c = 1; c < cols; ++c) unten = qMax(unten, feld(rows - 1, c, true).bottom());
     g.rows.append(unten + pad);
-    g.cols.reserve(2 * cols);
+    QList<qreal> links, inhalt;
     for (int c = 0; c < cols; ++c) {
         const QRectF z = feld(0, c, false);
-        g.cols << z.left() - pad - kTableLine << z.right() + pad;
+        links << z.left();
+        inhalt << z.width();
     }
-    std::sort(g.cols.begin(), g.cols.end());
-    g.cols.erase(std::unique(g.cols.begin(), g.cols.end(), [](qreal a, qreal b) { return b - a < 0.01; }),
-                 g.cols.end());
+    g.cols = gridCols(links, inhalt, pad);
     return g;
+}
+
+QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qreal pad) {
+    QList<qreal> o;
+    o.reserve(2 * links.size());
+    for (qsizetype c = 0; c < links.size(); ++c) o << links[c] - pad - kTableLine << links[c] + inhalt[c] + pad;
+    std::sort(o.begin(), o.end());
+    o.erase(std::unique(o.begin(), o.end(), [](qreal a, qreal b) { return b - a < 0.01; }), o.end());
+    return o;
 }
 
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out) {

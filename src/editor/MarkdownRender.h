@@ -10,9 +10,12 @@
 #include <QTextFormat>
 #include <QTextOption>
 #include <atomic>
+#include <memory>
+#include <optional>
 
 class QTextDocument;
 class QTextTable;
+class QTextLayout;
 
 // MarkdownRender - baut aus dem zerlegten Markdown ein QTextDocument; laeuft im Arbeitsfaden, ausgelegt wird spaeter.
 namespace mg::editor::md {
@@ -66,6 +69,7 @@ struct TableGrid {
     QList<qreal> cols;
 };
 TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table);
+QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qreal pad);
 // Die Linienrechtecke aller Tabellen, die [von, bis) beruehren; `grids` von oben nach unten.
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out);
 
@@ -85,6 +89,19 @@ Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirectio
 
 QRectF codeBoxRect(const RenderedDocument& doc, const CodeBox& box);
 QString codeBoxText(const CodeBox& box);
+// Breitenvorschau: Blocklayout kopiert, `dw` breiter umbrochen wie Qt; nullptr = starr (Tabelle ausser `zelle`, Bild).
+std::unique_ptr<QTextLayout> vorschauLayout(const QTextBlock& b, bool zelle = false);
+qreal vorschauBrechen(QTextLayout& tl, const QTextBlock& b, qreal dw);
+
+// Spalten einer Tabelle wie Qts Tabellenlayout, in 1/64 px wie Qts Festkomma; leer = starr (Rechnung trifft Qt nicht).
+struct TabellenSpalten {
+    QList<int> minB, maxB;       // samt Innenabstand; maxB < 0 = ohne natuerliche Breite
+    int innen = 0;
+    int abzug = 0;               // von der Textbreite bis zur verteilbaren Breite
+    QList<qreal> links, inhalt;  // je Spalte im ausgelegten Dokument
+};
+std::optional<TabellenSpalten> tabellenSpalten(const QTextTable* t);
+QList<qreal> spaltenInhalt(const TabellenSpalten& s, qreal textBreite);
 
 // Von Zeilenfenster [a,b) nach [c,d), a <= b und c <= d: bleibende Zeilen behalten ihre QML-Elemente.
 struct FensterWechsel {

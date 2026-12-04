@@ -67,12 +67,18 @@ class CodeHighlighter : public QObject {
     //  Faltleiste stellen ihre Breite danach ein, bevor der Faden die Zeilen umbricht.
     Q_PROPERTY(int lineHint READ lineHint NOTIFY hintsChanged)
     Q_PROPERTY(bool foldHint READ foldHint NOTIFY hintsChanged)
+    // Breiteste Zeile ohne Umbruch: mit dem gestuften Layout melden `implicitWidth` und `paintedWidth` nur die Textbreite.
+    Q_PROPERTY(qreal naturalWidth READ naturalWidth NOTIFY naturalWidthChanged)
+    // Ob das Dokument nach einer Breitenaenderung in Schritten auslegt; sonst haelt die Ansicht beim Ziehen die Breite.
+    Q_PROPERTY(bool steppedLayout READ steppedLayout NOTIFY naturalWidthChanged)
 
 public:
     explicit CodeHighlighter(QObject* parent = nullptr);
     ~CodeHighlighter() override;
 
     QQuickTextDocument* document() const { return m_quickDoc; }
+    qreal naturalWidth() const;
+    bool steppedLayout() const;
     void setDocument(QQuickTextDocument* d);
 
     QString path() const { return m_path; }
@@ -116,6 +122,9 @@ signals:
     void tabWidthChanged();
     void loadingChanged();
     void hintsChanged();
+    void naturalWidthChanged();
+    // Alles unterhalb von `ab` (Dokumentkoordinaten) rueckte um `um`, weil die Auslegung die Schaetzung ersetzte.
+    void layoutShifted(qreal ab, qreal um);
     void loaded(bool ok);
 
 private:

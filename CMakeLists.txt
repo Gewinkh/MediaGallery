@@ -281,6 +281,8 @@ add_library(mg_lib STATIC
     src/editor/MarkdownView.h
     src/editor/CodeViewport.cpp
     src/editor/CodeViewport.h
+    src/editor/SteppedLayout.cpp
+    src/editor/SteppedLayout.h
     src/editor/SyntaxPalette.cpp
     src/editor/SyntaxPalette.h
     src/editor/SyntaxProblems.cpp

@@ -63,6 +63,7 @@ private slots:
 
 private:
     QPointer<QQuickItem> m_text;
+    QMetaObject::Connection m_sichtConn;
     QPointer<QTextDocument> m_doc;
     QList<QMetaObject::Connection> m_conns;
     bool m_aktiv = false;
@@ -81,11 +82,14 @@ private:
     bool m_eigenerCursor = true;        // ein cursorDelegate zeichnet sich selbst
     bool m_sichtGenommen = false;       // ItemObservesViewport der TextArea abgeschaltet, beim Abgeben zurueck
     QTimer m_blink;
+    QTimer m_zugRuhe;
+    bool m_imZug = false;               // Breite aendert sich gerade: nur die Sicht rastern
     std::atomic<int> m_gebaut{0};
     std::atomic<qint64> m_lebend{0};
 
     void pruefeAktiv();
     void nimmSichtfenster();
+    void sichtMelden();
     void gibTextZurueck();
     void follow(bool erzwungen);
     void dokumentGeaendert();

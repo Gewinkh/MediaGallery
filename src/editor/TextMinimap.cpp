@@ -70,6 +70,10 @@ void TextMinimap::setContentHeight(qreal v) {
     if (qFuzzyCompare(v, m_contentH)) return;
     m_contentH = v; emit viewChanged(); update();
 }
+void TextMinimap::setTopPadding(qreal v) {
+    if (qFuzzyCompare(1 + v, 1 + m_textOben)) return;
+    m_textOben = v; emit viewChanged(); update();
+}
 void TextMinimap::setBackgroundColor(const QColor& c) {
     if (c == m_background) return;
     m_background = c; emit styleChanged(); update();
@@ -91,26 +95,72 @@ int TextMinimap::sichtbareAnzahl() const {
     const QTextDocument* d = doc();
     if (!d) return 0;
     if (m_zaehlungAlt) {
+        m_sichtbare.clear();
         int n = 0;
         for (QTextBlock b = d->begin(); b.isValid(); b = b.next())
             if (b.isVisible()) ++n;
+        if (n != d->blockCount()) {
+            m_sichtbare.reserve(size_t(n));
+            for (QTextBlock b = d->begin(); b.isValid(); b = b.next())
+                if (b.isVisible()) m_sichtbare.push_back(b.blockNumber());
+        }
         m_sichtbar = n;
         m_zaehlungAlt = false;
     }
     return m_sichtbar;
 }
 
-qreal TextMinimap::spaltenVersatz() const {
+QTextBlock TextMinimap::sichtbarerBlock(int rang) const {
     const QTextDocument* d = doc();
-    if (!d) return 0;
-    const qreal gesamt = sichtbareAnzahl() * kZeilenhoehe;
-    if (gesamt <= height()) return 0;          // die ganze Datei passt hinein
+    const int n = sichtbareAnzahl();
+    if (!d || n == 0) return {};
+    rang = qBound(0, rang, n - 1);
+    return d->findBlockByNumber(m_sichtbare.empty() ? rang : m_sichtbare[size_t(rang)]);
+}
 
-    //  Passt sie nicht, wandert die Spalte MIT dem Dokument - im selben
-    //  Verhaeltnis. Am Anfang der Datei steht sie oben, am Ende unten.
-    const qreal scrollbar = qMax(1.0, m_contentH - m_viewportH);
-    const qreal anteil = qBound(0.0, m_contentY / scrollbar, 1.0);
-    return anteil * (gesamt - height());
+//  Eine Zeile der Spalte je sichtbarem Block, gleich wie hoch er im Text umbricht: der Bruchteil innerhalb des Blocks
+//  kommt aus seiner echten Lage. Verborgene Bloecke haben keine Lage, gesucht wird darum ueber den Rang der sichtbaren.
+qreal TextMinimap::spalteBei(qreal inhaltY) const {
+    const QTextDocument* d = doc();
+    const int n = sichtbareAnzahl();
+    if (!d || n == 0) return 0;
+    const QAbstractTextDocumentLayout* lay = d->documentLayout();
+    const qreal y = inhaltY - m_textOben;
+    int lo = 0, hi = n - 1;
+    while (lo < hi) {
+        const int mitte = (lo + hi + 1) / 2;
+        if (lay->blockBoundingRect(sichtbarerBlock(mitte)).top() <= y) lo = mitte;
+        else hi = mitte - 1;
+    }
+    const QRectF r = lay->blockBoundingRect(sichtbarerBlock(lo));
+    const qreal anteil = r.height() > 0 ? qBound(0.0, (y - r.top()) / r.height(), 1.0) : 0.0;
+    return (lo + anteil) * kZeilenhoehe;
+}
+
+qreal TextMinimap::inhaltBei(qreal spalteY) const {
+    const QTextDocument* d = doc();
+    const int n = sichtbareAnzahl();
+    if (!d || n == 0) return 0;
+    const qreal zeile = qBound(0.0, spalteY / kZeilenhoehe, qreal(n));
+    const int rang = qMin(int(zeile), n - 1);
+    const QRectF r = d->documentLayout()->blockBoundingRect(sichtbarerBlock(rang));
+    return m_textOben + r.top() + (zeile - rang) * r.height();
+}
+
+//  Passt die Datei nicht hinein, wandert die Spalte so mit, dass das Sichtfenster ueber die ganze Hoehe laeuft wie der
+//  Griff einer Bildlaufleiste (oben am Anfang, unten am Ende) und dabei auf den Zeilen liegt, die der Text zeigt.
+TextMinimap::Lage TextMinimap::lage(qreal c) const {
+    Lage l;
+    const qreal gesamt = sichtbareAnzahl() * kZeilenhoehe;
+    if (gesamt <= 0) return l;
+    const qreal oben = spalteBei(c);
+    l.hoch = qMax(6.0, spalteBei(c + m_viewportH) - oben);
+    if (gesamt > height()) {
+        const qreal anteil = qBound(0.0, c / qMax(1.0, m_contentH - m_viewportH), 1.0);
+        l.versatz = qBound(0.0, oben - anteil * qMax(0.0, height() - l.hoch), gesamt - height());
+    }
+    l.oben = oben - l.versatz;
+    return l;
 }
 
 void TextMinimap::setProblems(TextProblems* pr) {
@@ -136,27 +186,16 @@ void TextMinimap::paint(QPainter* p) {
     QTextDocument* d = doc();
     if (!d || width() <= 0) return;
 
-    const qreal versatz = spaltenVersatz();
+    const Lage sicht = lage(m_contentY);
+    const qreal versatz = sicht.versatz;
     const qreal zeichenB = width() / qreal(kSpalten);
 
     //  Gezaehlt wird ueber die SICHTBAREN Bloecke - eine zugeklappte Funktion
     //  ist auch in der Uebersicht weg, sonst zeigte die Spalte etwas anderes
     //  als der Text daneben (s. `TextFoldBar`).
     const int ersterSichtbar = qMax(0, int(versatz / kZeilenhoehe));
-    QTextBlock block;
-    int lfd = 0;
-    if (sichtbareAnzahl() == d->blockCount()) {
-        //  Nichts zugeklappt - dann ist die laufende Nummer die Blocknummer,
-        //  und der Einstieg kostet nichts. Der Normalfall.
-        block = d->findBlockByNumber(ersterSichtbar);
-        lfd = ersterSichtbar;
-    } else {
-        block = d->begin();
-        while (block.isValid() && lfd < ersterSichtbar) {
-            if (block.isVisible()) ++lfd;
-            block = block.next();
-        }
-    }
+    QTextBlock block = ersterSichtbar < sichtbareAnzahl() ? sichtbarerBlock(ersterSichtbar) : QTextBlock();
+    int lfd = ersterSichtbar;
 
     //  Grundfarbe fuer Text ohne eigene Faerbung, bewusst abgeschwaecht: die
     //  Syntaxfarben sollen die Form tragen, nicht ein Grauschleier.
@@ -216,34 +255,44 @@ void TextMinimap::paint(QPainter* p) {
     }
 
     //  Sichtfenster-Rahmen: wo man gerade steht.
-    if (m_contentH > 0 && m_viewportH > 0) {
-        const qreal gesamt = sichtbareAnzahl() * kZeilenhoehe;
-        const qreal oben = (m_contentY / m_contentH) * gesamt - versatz;
-        const qreal hoch = qMax(6.0, (m_viewportH / m_contentH) * gesamt);
-        p->fillRect(QRectF(0, oben, width(), hoch), m_viewportColor);
-    }
+    if (m_contentH > 0 && m_viewportH > 0) p->fillRect(QRectF(0, sicht.oben, width(), sicht.hoch), m_viewportColor);
 }
 
-void TextMinimap::anKlickScrollen(qreal y) {
-    QTextDocument* d = doc();
-    if (!d || m_contentH <= 0) return;
+//  Gezogen wird das Sichtfenster am gegriffenen Punkt: es bleibt unter dem Zeiger und erreicht oben den Anfang, unten
+//  das Ende der Datei.
+void TextMinimap::ziehen(qreal y) {
     const qreal gesamt = sichtbareAnzahl() * kZeilenhoehe;
-    if (gesamt <= 0) return;
-
-    //  Der Klickpunkt wird zur MITTE des Sichtfensters - so springt die Stelle
-    //  unter dem Finger in die Bildmitte und nicht an den oberen Rand.
-    const qreal anteil = qBound(0.0, (y + spaltenVersatz()) / gesamt, 1.0);
-    const qreal ziel = anteil * m_contentH - m_viewportH / 2.0;
-    emit scrollRequested(qBound(0.0, ziel, qMax(0.0, m_contentH - m_viewportH)));
+    const qreal rollbar = qMax(0.0, m_contentH - m_viewportH);
+    if (gesamt <= 0 || m_contentH <= 0) return;
+    qreal ziel;
+    if (gesamt <= height()) {
+        ziel = inhaltBei(y - m_griff);
+    } else {
+        const qreal lauf = height() - lage(m_contentY).hoch;
+        ziel = lauf > 0 ? qBound(0.0, (y - m_griff) / lauf, 1.0) * rollbar : 0.0;
+    }
+    emit scrollRequested(qBound(0.0, ziel, rollbar));
 }
 
+//  Ein Klick ins Sichtfenster greift es; daneben springt die Zeile unter dem Zeiger in die Mitte der Sicht.
 void TextMinimap::mousePressEvent(QMouseEvent* e) {
-    anKlickScrollen(e->position().y());
     e->accept();
+    const qreal y = e->position().y();
+    const Lage l = lage(m_contentY);
+    if (y >= l.oben && y <= l.oben + l.hoch) {
+        m_griff = y - l.oben;
+        return;
+    }
+    const qreal rollbar = qMax(0.0, m_contentH - m_viewportH);
+    if (m_contentH <= 0 || sichtbareAnzahl() == 0) return;
+    const qreal ziel = qBound(0.0, inhaltBei(y + l.versatz) - m_viewportH / 2.0, rollbar);
+    const Lage neu = lage(ziel);
+    m_griff = qBound(0.0, y - neu.oben, neu.hoch);
+    emit scrollRequested(ziel);
 }
 
 void TextMinimap::mouseMoveEvent(QMouseEvent* e) {
-    anKlickScrollen(e->position().y());
+    ziehen(e->position().y());
     e->accept();
 }
 

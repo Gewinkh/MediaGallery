@@ -100,21 +100,75 @@ Item {
                                               flick.contentY + dy))
     }
 
+    // Jede Breitenänderung legt die ganze TextEdit neu aus. Kostet das mehr als ein halbes Bild, zeichnet die Ansicht
+    // beim Ziehen nur das Sichtbare je Bild neu umbrochen (`MarkdownViewport`), ausgelegt wird im Arbeitsfaden, sobald
+    // die Breite ruht; geschätzt je Zeichen.
+    readonly property real _sollBreite: Math.max(40, Math.min(flick.width - 2 * root._pad, root._maxWidth))
+    property real _breiteJeZeichen: 0.0005
+    readonly property bool _gross: root._breiteJeZeichen * doc.length > 8
+    function _breiteSetzen() {
+        breitenRuhe.stop()
+        if (view.layoutWidth === root._sollBreite) return
+        const obenY = Math.max(0, flick.contentY - sicht.y)
+        const oben = doc.positionAt(0, obenY)
+        const versatz = obenY - doc.positionToRectangle(oben).y
+        const t0 = Date.now()
+        view.layoutWidth = root._sollBreite
+        const ms = Date.now() - t0
+        if (ms >= 4 && doc.length > 0) root._breiteJeZeichen = ms / doc.length
+        if (flick.contentY > 0)
+            flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height),
+                                                  sicht.y + doc.positionToRectangle(oben).y + versatz))
+    }
+    function _breiteFolgen() {
+        if (view.layoutWidth <= 0 || !view.ready || view.layoutWidth === root._sollBreite) breitenRuhe.stop()
+        else if (root._gross) breitenRuhe.restart()
+        else root._breiteSetzen()
+    }
+    on_SollBreiteChanged: root._breiteFolgen()
+    //  Beim zweiten Oeffnen kam die Quelle vor der Breite: gebaut wurde fuer 40 px (duenne Spalte), dann ein zweites Mal.
+    property bool _breiteDa: false
+    Component.onCompleted: if (flick.width > 0) root._breiteDa = true
+    Timer { id: breitenRuhe; interval: 200; onTriggered: view.relayout() }
+    // Verdeckt (Rohtext vorn) kam keine Breite an; beim Zeigen gleich neu auslegen statt nach der Pause.
+    onVisibleChanged: {
+        if (!visible || view.layoutWidth <= 0 || view.layoutWidth === root._sollBreite) return
+        if (root._gross) view.relayout()
+        else Qt.callLater(root._breiteSetzen)
+    }
+
     Rectangle { anchors.fill: parent; color: Editor.background }
 
     MarkdownView {
         id: view
         objectName: "markdownView"
-        source: root.source
+        source: root._breiteDa ? root.source : ""
         document: doc.textDocument
+        targetWidth: root._sollBreite
         // Nach jedem neuen Dokument: bei derselben Datei die Stelle halten, bei einer anderen nach oben.
+        //  `revision` meldet sich mit jedem Zustandswechsel, auch beim Start eines Neubaus; gezaehlt wird nur ein neues Dokument.
+        property int _gesehen: 0
+        //  Rollstand vor dem Tausch der Dokumente; waehrend des Tauschs rundet die Rolle ihn.
+        property real _vorTausch: -1
+        onHaltHoeheChanged: if (view.haltHoehe > 0) view._vorTausch = flick.contentY
         onRevisionChanged: {
+            if (view.revision === view._gesehen) return
+            view._gesehen = view.revision
             const gleich = root._shownSource === view.source
             root._shownSource = view.source
-            const ziel = gleich ? (root._keepY >= 0 ? root._keepY : flick.contentY) : 0
+            //  Nach der Breitenvorschau steht die Zeile, die oben war, im neuen Layout um `versatz` tiefer.
+            const versatz = sicht.ankerVersatz()
+            if (!gleich) sicht.ankerVerwerfen()
+            const stand = view._vorTausch >= 0 ? view._vorTausch : flick.contentY
+            view._vorTausch = -1
+            const ziel = gleich ? (root._keepY >= 0 ? root._keepY : stand + versatz) : 0
             const zeile = gleich ? root._keepLine : -1
             root._keepY = -1
             root._keepLine = -1
+            if (view.layoutWidth !== root._sollBreite) Qt.callLater(root._breiteFolgen)
+            //  Sofort, sonst stuende ein Bild lang die alte Rollhoehe auf dem neuen Layout.
+            if (zeile < 0 && (versatz !== 0 || stand !== flick.contentY))
+                flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), ziel))
             Qt.callLater(function () {
                 if (zeile >= 0) root._scrollTo(view.positionOfSourceLine(zeile))
                 else flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), ziel))
@@ -125,10 +179,11 @@ Item {
     Flickable {
         id: flick
         objectName: "markdownFlick"
+        onWidthChanged: if (width > 0) root._breiteDa = true
         anchors { fill: parent; topMargin: root.topInset; bottomMargin: root.bottomInset }
         clip: true
         contentWidth: width
-        contentHeight: doc.height + 2 * root._pad
+        contentHeight: Math.max(doc.height, view.haltHoehe) + 2 * root._pad
         boundsBehavior: Flickable.StopAtBounds
         interactive: false
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -141,7 +196,7 @@ Item {
         //  Hinter der Textflaeche: die Rahmen im Dokument sind durchsichtig und halten nur den Platz.
         Rectangle {
             id: karte
-            readonly property var box: view.frontMatterBox
+            readonly property var box: { void view.umbruchStand; return view.frontMatterBox }
             visible: karte.box.width !== undefined
             x: sicht.x + (karte.visible ? karte.box.x : 0)
             y: sicht.y + (karte.visible ? karte.box.y : 0)
@@ -213,17 +268,21 @@ Item {
             objectName: "markdownViewport"
             x: Math.max(root._pad, (flick.width - width) / 2)
             y: root._pad
-            width: Math.max(40, Math.min(flick.width - 2 * root._pad, root._maxWidth))
+            width: root._sollBreite
             height: doc.height
             markdownView: view
             textItem: doc
             viewTop: flick.contentY - sicht.y
             viewHeight: flick.height
+            onAnkerVerschoben: function (dy) {
+                flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY + dy))
+            }
 
             TextEdit {
                 id: doc
                 objectName: "markdownText"
-                width: sicht.width
+                //  Die Breite, fuer die das gezeigte Dokument ausgelegt ist; die Ansicht darum kann schon breiter sein.
+                width: view.layoutWidth > 0 ? view.layoutWidth : root._sollBreite
                 readOnly: true
                 selectByMouse: true
                 persistentSelection: true

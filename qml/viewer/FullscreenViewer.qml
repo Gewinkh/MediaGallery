@@ -404,9 +404,11 @@ FocusScope {
     //  Waehrend loadRow Pfad, Typ und Art setzt: jeder Zwischenstand baute sonst eine Flaeche (von HTML zu PDF las
     //  ein TextSurface die PDF eine Sekunde lang als Text).
     property bool _wechselt: false
+    //  Die verdeckte Seite (Rohtext oder gerendert) behält ihre Größe: sonst legte sie bei jedem Teilerschritt unsichtbar
+    //  das ganze Dokument neu aus (840-KB-Markdown im Splitscreen: 7 Bilder/s). Ohne Anker bleibt die letzte Größe stehen.
     Loader {
         id: surface
-        anchors.fill: parent
+        anchors.fill: root._rohtextAktiv ? undefined : parent
         active: root._loaded
         visible: !root._rohtextAktiv
         onItemChanged: {
@@ -446,7 +448,7 @@ FocusScope {
     //  Umschalten), danach dauerhaft - genau das haelt die Undo-Historie.
     Loader {
         id: rohtext
-        anchors.fill: parent
+        anchors.fill: root._rohtextAktiv ? parent : undefined
         active: root._hatRohtext && root._rohtextGesehen
         visible: root._rohtextAktiv
         source: "qrc:/qml/viewer/TextSurface.qml"

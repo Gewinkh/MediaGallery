@@ -581,6 +581,8 @@ Item {
                   top: paneMenuStrip.bottom
                   bottom: playerBar.visible ? playerBar.top : parent.bottom }
         initialItem: galleryComponent
+        //  Beim Schieben ragten Galerie und Ansicht in die Nachbarhaelfte; nur waehrend des Wechsels, sonst kostet es nichts.
+        clip: busy
 
         readonly property bool _txSlide: App.pageTransition === "slide"
         readonly property int  _txDur:   240

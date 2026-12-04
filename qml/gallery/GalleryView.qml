@@ -255,10 +255,10 @@ Rectangle {
         if (width > 0 && height > 0)
             App.setTileSizeLimit(width - 2 * margin - spacing, height - spacing)
     }
-    //  Ein Spaltensprung schreibt jede sichtbare Zeile um und baut oder entfernt Zellen: beim Ziehen am Teiler folgt
-    //  die Spaltenzahl dem ersten Schritt sofort, danach erst nach 150 ms Ruhe.
+    //  Ein Spaltensprung schreibt jede sichtbare Zeile um: beim Ziehen am Teiler folgt die Spaltenzahl dem ersten Schritt
+    //  sofort, danach hoechstens alle 100 ms; reine Entprellung wartete bis nach dem Loslassen.
     property real _spaltenBreite: width
-    Timer { id: breiteRuhe; interval: 150; onTriggered: root._breiteUebergeben() }
+    Timer { id: breiteRuhe; interval: 100; onTriggered: if (root._spaltenBreite !== root.width) { root._breiteUebergeben(); start() } }
     //  Die Zeilen werden nach Platz umgeschrieben: ohne Anker zeigte dieselbe Höhe danach andere Dateien.
     function _breiteUebergeben() {
         const r = grid.indexAt(1, grid.contentY + 1)
@@ -267,8 +267,7 @@ Rectangle {
         rowModel.keepInPlace(-1)
     }
     onWidthChanged: {
-        if (!breiteRuhe.running) root._breiteUebergeben()
-        breiteRuhe.restart()
+        if (!breiteRuhe.running) { root._breiteUebergeben(); breiteRuhe.start() }
         _reportTileLimit()
     }
     onHeightChanged: _reportTileLimit()

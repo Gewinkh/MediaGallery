@@ -27,13 +27,16 @@ Item {
     property bool   rawView: false
     // Je Fläche: die Einstellung ist nur der Startwert, sonst schalteten im Splitscreen beide Hälften.
     property bool   showMap: false
-    // Rechter Rand, den der Text der Übersicht freihält. Er folgt dem Schalter nur ohne Neuauslegen der ganzen Datei
-    // (2,5 s bei 20.000 Zeilen): bei leerem Dokument vor dem Laden oder bei kleiner Datei, sonst mit der nächsten.
+    // Rechter Rand, den der Text der Übersicht freihält. Ein Wechsel legt die ganze Datei einmal neu aus wie das Ende
+    // eines Teilerzugs; während des Ladens wartet er auf `onLoaded`, sonst passte das Fadenlayout nicht mehr.
     property real   _kartenRand: 0
     readonly property int _kartenBreite: 110
     function _randAngleichen(leer) {
-        if (leer || (!syntax.loading && editor.length <= 30000))
-            root._kartenRand = root.showMap ? root._kartenBreite : 0
+        const soll = root.showMap ? root._kartenBreite : 0
+        if (soll === root._kartenRand) return
+        if (leer) { root._kartenRand = soll; return }
+        if (syntax.loading) return
+        root._obenHalten(function () { root._kartenRand = soll })
     }
     onShowMapChanged: root._randAngleichen(false)
     Component.onCompleted: {
@@ -275,6 +278,7 @@ Item {
             editor.cursorPosition = 0
             root.dirty = false
             root._loading = false
+            root._randAngleichen(false)
             if (root._haltZeile >= 0) root._zeigeZeile(root._haltZeile)
         }
     }
@@ -364,18 +368,22 @@ Item {
                              Editor.gutterText.b, 0.25)
     }
 
-    // Jede Breitenänderung legt im `TextEdit` das GANZE Dokument neu aus (Qt erzwingt es in `updateSize`). Kostet das
-    // mehr als ein halbes Bild, behält der Text beim Ziehen seine Breite und bricht erst nach der Pause einmal um.
+    // Ohne gestuftes Layout legt jede Breitenänderung das GANZE Dokument neu aus (Qt erzwingt es in `updateSize`). Kostet
+    // das mehr als ein halbes Bild, behält der Text beim Ziehen seine Breite und bricht erst nach der Pause einmal um.
     // Geschätzt je Zeichen, damit schon der erste Schritt in einer großen Datei wartet (gemessen 0,35 ms je 1000 Zeichen).
     property real _umbruchBreite: 0
     property real _umbruchJeZeichen: 0.00035
     function _umbruchSetzen() {
         umbruchRuhe.stop()
         if (flick.width === root._umbruchBreite) return
+        root._obenHalten(function () { root._umbruchBreite = flick.width })
+    }
+    // Die oberste sichtbare Stelle bleibt über das Neuauslegen oben stehen.
+    function _obenHalten(aendern) {
         const oben = editor.positionAt(editor.leftPadding + 1, flick.contentY)
         const versatz = flick.contentY - editor.positionToRectangle(oben).y
         const t0 = Date.now()
-        root._umbruchBreite = flick.width
+        aendern()
         const ms = Date.now() - t0
         // `Date.now` zählt ganze Millisekunden: kleine Dateien sagen über den Satz nichts.
         if (root._wrap && ms >= 4 && editor.length > 0) root._umbruchJeZeichen = ms / editor.length
@@ -384,10 +392,19 @@ Item {
                                                   editor.positionToRectangle(oben).y + versatz))
     }
     Timer { id: umbruchRuhe; interval: 150; onTriggered: root._umbruchSetzen() }
+    // Das gestufte Layout ersetzt Schaetzungen ueber der Sicht durch echte Hoehen: die oberste Zeile bleibt stehen.
+    Connections {
+        target: syntax
+        function onLayoutShifted(ab, um) {
+            if (flick.contentY - editor.y - editor.topPadding >= ab - 0.5) flick.contentY += um
+        }
+    }
+    // Als verdeckter Rohtext bekam die Fläche keine Breite; beim Zeigen bricht sie gleich um statt nach der Pause.
+    onVisibleChanged: if (visible) Qt.callLater(root._umbruchSetzen)
     Connections {
         target: flick
         function onWidthChanged() {
-            if (root._wrap && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
+            if (root._wrap && !syntax.steppedLayout && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
             else root._umbruchSetzen()
         }
     }
@@ -423,6 +440,15 @@ Item {
             flick.contentY = Math.min(max, Math.max(0, r.y))
         else if (r.y + r.height > flick.contentY + flick.height)
             flick.contentY = Math.min(max, r.y + r.height - flick.height)
+        if (root._wrap) return
+        //  Waagrecht mit etwas Luft; rechts deckt die Uebersicht `_kartenRand` der Flaeche zu.
+        const luft = 24
+        const sicht = flick.width - root._kartenRand
+        const maxX = Math.max(0, flick.contentWidth - flick.width)
+        if (r.x < flick.contentX)
+            flick.contentX = Math.max(0, r.x - luft)
+        else if (r.x + r.width > flick.contentX + sicht)
+            flick.contentX = Math.min(maxX, r.x + r.width - sicht + luft)
     }
 
     //  Reihenfolge wie `mg::editor::ProblemKind`. `Format` traegt die Meldung
@@ -519,6 +545,7 @@ Item {
         contentY: flick.contentY
         viewportHeight: flick.height
         contentHeight: flick.contentHeight
+        topPadding: editor.topPadding
         backgroundColor: Editor.gutterBackground
         problemColor: Qt.rgba(0.89, 0.38, 0.38, 1.0)
         textColor: Editor.text
@@ -566,7 +593,8 @@ Item {
         clip: true
         // RANDLOS: der Text füllt die Kachel von Rand zu Rand wie in einer IDE - der frühere 12-px-Rand mit gerundetem
         // Rechteck war das "extra Feld", das weg sollte. Der weiche Umbruch ist rein optisch, die Datei merkt nichts.
-        contentWidth: root._wrap ? width : editor.paintedWidth
+        //  Ohne Umbruch die ganze Breite der TextArea samt Polsterung: nur die natuerliche Textbreite schnitt den Rand ab.
+        contentWidth: root._wrap ? width : editor.width
         // Beim Falten weiß `paintedHeight` nichts von den verborgenen Zeilen (gemessen: Dokument 68017 px,
         // `paintedHeight` blieb bei 85017), und sie dazu zu bewegen kostete einen Sprung an den Dateianfang.
         contentHeight: editor.height
@@ -585,13 +613,15 @@ Item {
         // `+ topPadding`: die Funktion rechnet die Polsterung schon ein (bei `padding: 10` liefert Position 0 y = 10),
         // ein zweites Addieren schob den Streifen um 10 px. Die Nummernspalte muss es addieren - `blockBoundingRect` beginnt bei 0.
         Rectangle {
+            objectName: "textZeilenmarke"
             visible: Editor.highlightCurrentLine && !root._readOnly
                      && editor.activeFocus
             z: -1
             x: 0
             width: Math.max(flick.width, flick.contentWidth)
-            y: editor.positionToRectangle(editor.cursorPosition).y
-            height: editor.positionToRectangle(editor.cursorPosition).height
+            //  `cursorRectangle` meldet sich auch, wenn ein Neuumbruch die Zeile verschiebt; die Position allein nicht.
+            y: editor.cursorRectangle.y
+            height: editor.cursorRectangle.height
             color: Editor.currentLine
         }
 
@@ -641,7 +671,9 @@ Item {
             objectName: "textEditorArea"
             readOnly: root._readOnly || syntax.loading
             selectByMouse: true
-            width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width) : Math.max(implicitWidth, flick.width)
+            width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width)
+                              : Math.max(syntax.steppedLayout ? syntax.naturalWidth + leftPadding + rightPadding
+                                                              : implicitWidth, flick.width)
             height: Math.max(root._textHoehe, flick.height)
             onCursorPositionChanged: root._cursorInsSichtfeld()
 
@@ -665,7 +697,7 @@ Item {
                 target: null
             }
 
-            // Zeichnet den Text nur mit MG_EDITOR_BILDER=1 im Software-Backend selbst; sonst bleibt es leer.
+            // Zeichnet den Text im Software-Backend selbst; sonst bleibt es leer und Qt zeichnet.
             CodeViewport {
                 objectName: "codeViewport"
                 anchors.fill: parent
@@ -1072,10 +1104,33 @@ Item {
         target: flick; property: "contentY"
         duration: 180; easing.type: Easing.OutCubic
     }
+    NumberAnimation {
+        id: scrollAnimX
+        target: flick; property: "contentX"
+        duration: 180; easing.type: Easing.OutCubic
+    }
     MouseArea {
         anchors.fill: flick
         acceptedButtons: Qt.NoButton
         onWheel: (wheel) => {
+            //  Umschalt+Rad und das seitliche Rad des Touchpads rollen waagrecht; mit Umschalt Rad runter = nach links (Nutzerwunsch).
+            const quer = (wheel.modifiers & Qt.ShiftModifier)
+                         || Math.abs(wheel.angleDelta.x) + Math.abs(wheel.pixelDelta.x)
+                            > Math.abs(wheel.angleDelta.y) + Math.abs(wheel.pixelDelta.y)
+            if (quer) {
+                const maxX = Math.max(0, flick.contentWidth - flick.width)
+                const dx = wheel.angleDelta.x !== 0 || wheel.pixelDelta.x !== 0
+                const winkel = dx ? wheel.angleDelta.x : wheel.angleDelta.y
+                const pixel = dx ? wheel.pixelDelta.x : wheel.pixelDelta.y
+                const rawX = ((wheel.modifiers & Qt.ShiftModifier) ? -1 : 1)
+                             * (winkel !== 0 ? (winkel / 120) * (flick.width * 0.25) : pixel * 1.6)
+                const baseX = scrollAnimX.running ? scrollAnimX.to : flick.contentX
+                scrollAnimX.from = flick.contentX
+                scrollAnimX.to = Math.max(0, Math.min(baseX - rawX, maxX))
+                if (maxX > 0) scrollAnimX.restart()
+                wheel.accepted = true
+                return
+            }
             var maxY = Math.max(0, flick.contentHeight - flick.height)
             if (maxY <= 0) { wheel.accepted = true; return }
             var raw = (wheel.angleDelta.y !== 0)

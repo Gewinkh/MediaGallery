@@ -497,6 +497,7 @@ Rectangle {
             }
             MenuItem {
                 text: App.uiText(App.language, "CtxFolderRename")
+                enabled: !tile.multi
                 onTriggered: tile.folderRenameRequested(tile.filePath, tile.displayName)
             }
             MenuSeparator {}
@@ -627,6 +628,8 @@ Rectangle {
             MenuSeparator {}
             MenuItem {
                 text: App.uiText(App.language, "CtxRenameFile")
+                // Umbenannt wird nur die Kachel unter dem Zeiger: bei mehreren markierten wäre das irreführend.
+                enabled: !tile.multi
                 onTriggered: tile.renameRequested(tile.filePath, tile.displayName)
             }
             MenuItem {

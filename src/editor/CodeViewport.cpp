@@ -1,5 +1,7 @@
 #include "editor/CodeViewport.h"
 
+#include "editor/SteppedLayout.h"
+
 #include <QAbstractTextDocumentLayout>
 #include <QGuiApplication>
 #include <QGlyphRun>
@@ -26,6 +28,8 @@ namespace {
 
 //  Vorlauf ober- und unterhalb als Anteil der Sichthoehe: 0,25 hielt 52-55 Bilder/s bei 10 MB Bildern, 1 kostete das Doppelte.
 constexpr qreal kVorlauf = 0.25;
+//  So lange nach einer Breitenaenderung rastert nur die Sicht: ein Zug verwirft jedes Bild im naechsten Schritt.
+constexpr int kZugRuheMs = 60;
 
 //  Ein gerastertes Stueck eines Blocks und alles, woraus es entstand; weicht eines davon ab, wird neu gerastert.
 struct Teil {
@@ -148,28 +152,36 @@ QList<QRectF> zeichne(QPainter& p, const QTextLayout* tl, int erste, int letzte,
 void entmische(QImage& img, QRgb grund, const QList<QRect>& deckend) {
     const int g[3] = {qRed(grund), qGreen(grund), qBlue(grund)};
     uchar alpha[3][256];
+    uchar abzug[3][256];  // Anteil des Grunds bei Deckkraft a, je Kanal
     for (int c = 0; c < 3; ++c)
-        for (int v = 0; v < 256; ++v)
+        for (int v = 0; v < 256; ++v) {
             alpha[c][v] = uchar(v < g[c]   ? (255 * (g[c] - v) + g[c] - 1) / g[c]
                                 : v > g[c] ? (255 * (v - g[c]) + 254 - g[c]) / (255 - g[c])
                                            : 0);
+            abzug[c][v] = uchar(((255 - v) * g[c] + 127) / 255);
+        }
     const QRgb voll = grund | 0xff000000u;
-    for (int y = 0; y < img.height(); ++y) {
+    const int breite = img.width();
+    const int hoehe = img.height();
+    for (int y = 0; y < hoehe; ++y) {
         QRgb* z = reinterpret_cast<QRgb*>(img.scanLine(y));
-        for (int x = 0; x < img.width(); ++x) {
+        bool zeileDeckend = false;
+        for (const QRect& r : deckend) zeileDeckend |= y >= r.top() && y <= r.bottom();
+        for (int x = 0; x < breite; ++x) {
             const QRgb p = z[x];
             if (p == voll) {
                 z[x] = 0;
                 continue;
             }
-            bool bleibt = false;
-            for (const QRect& r : deckend) bleibt |= r.contains(x, y);
-            if (bleibt) continue;
-            const int v[3] = {qRed(p), qGreen(p), qBlue(p)};
-            const int a = qMax(alpha[0][v[0]], qMax(alpha[1][v[1]], alpha[2][v[2]]));
-            int k[3];
-            for (int c = 0; c < 3; ++c) k[c] = qBound(0, v[c] - ((255 - a) * g[c] + 127) / 255, a);
-            z[x] = qRgba(k[0], k[1], k[2], a);
+            if (zeileDeckend) {
+                bool bleibt = false;
+                for (const QRect& r : deckend) bleibt |= r.contains(x, y);
+                if (bleibt) continue;
+            }
+            const int v0 = qRed(p), v1 = qGreen(p), v2 = qBlue(p);
+            const int a = std::max({alpha[0][v0], alpha[1][v1], alpha[2][v2]});
+            z[x] = qRgba(std::clamp(v0 - abzug[0][a], 0, a), std::clamp(v1 - abzug[1][a], 0, a),
+                         std::clamp(v2 - abzug[2][a], 0, a), a);
         }
     }
 }
@@ -178,6 +190,12 @@ void entmische(QImage& img, QRgb grund, const QList<QRect>& deckend) {
 
 CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
+    m_zugRuhe.setSingleShot(true);
+    m_zugRuhe.setInterval(kZugRuheMs);
+    connect(&m_zugRuhe, &QTimer::timeout, this, [this] {
+        m_imZug = false;
+        follow(true);
+    });
     connect(&m_blink, &QTimer::timeout, this, [this] {
         m_cursorAn = !m_cursorAn;
         update();
@@ -196,8 +214,24 @@ void CodeViewport::setTextItem(QQuickItem* t) {
     m_aktiv = false;
     m_doc = nullptr;
     m_text = t;
+    disconnect(m_sichtConn);
+    if (auto* qd = t ? t->property("textDocument").value<QQuickTextDocument*>() : nullptr)
+        m_sichtConn = connect(qd, &QQuickTextDocument::textDocumentChanged, this, &CodeViewport::sichtMelden);
     emit textItemChanged();
     pruefeAktiv();
+    sichtMelden();
+}
+
+//  Auch inaktiv (GPU, `MG_EDITOR_BILDER=0`): das gestufte Layout legt nach einer Breitenaenderung nur um die Sicht aus,
+//  auch fuer Qts eigene Zeichnung.
+void CodeViewport::sichtMelden() {
+    if (!m_text || m_height <= 0) return;
+    const auto* qd = m_text->property("textDocument").value<QQuickTextDocument*>();
+    const QTextDocument* d = qd ? qd->textDocument() : nullptr;
+    if (auto* stufen = d ? qobject_cast<SteppedLayout*>(d->documentLayout()) : nullptr) {
+        const qreal pad = m_text->property("topPadding").toReal();
+        stufen->setSicht(m_top - pad, m_top + m_height - pad);
+    }
 }
 
 void CodeViewport::itemChange(ItemChange change, const ItemChangeData& value) {
@@ -205,9 +239,9 @@ void CodeViewport::itemChange(ItemChange change, const ItemChangeData& value) {
     if (change == ItemSceneChange) pruefeAktiv();
 }
 
-//  Nur mit MG_EDITOR_BILDER=1 und nur im Software-Backend; sonst zeichnet Qts TextEdit wie bisher.
+//  Nur im Software-Backend; auf der GPU zeichnet Qts TextEdit. MG_EDITOR_BILDER=0 laesst Qt zeichnen (Vergleichslaeufe).
 void CodeViewport::pruefeAktiv() {
-    static const bool gewuenscht = qEnvironmentVariableIntValue("MG_EDITOR_BILDER") == 1;
+    static const bool gewuenscht = qgetenv("MG_EDITOR_BILDER") != "0";
     if (!gewuenscht) return;
     QTextDocument* doc = nullptr;
     QQuickTextDocument* qd = m_text ? m_text->property("textDocument").value<QQuickTextDocument*>() : nullptr;
@@ -242,7 +276,11 @@ void CodeViewport::pruefeAktiv() {
             an(name, "readText()");
         for (const char* name : {"cursorRectangle", "cursorVisible", "cursorDelegate"}) an(name, "readCursor()");
         //  Schrift und Umbruchbreite aendern die Glyphen, ohne dass sich Text oder Formate eines Blocks aendern.
-        m_conns << connect(m_text, &QQuickItem::widthChanged, this, &CodeViewport::neuerStand);
+        m_conns << connect(m_text, &QQuickItem::widthChanged, this, [this] {
+            m_imZug = true;
+            m_zugRuhe.start();
+            neuerStand();
+        });
         const int schrift = mo->indexOfProperty("font");
         if (schrift >= 0 && mo->property(schrift).hasNotifySignal())
             m_conns << connect(m_text, mo->property(schrift).notifySignal(), this,
@@ -323,6 +361,7 @@ void CodeViewport::setViewTop(qreal v) {
     if (qFuzzyCompare(v, m_top)) return;
     m_top = v;
     emit viewportChanged();
+    sichtMelden();
     follow(false);
 }
 
@@ -330,6 +369,7 @@ void CodeViewport::setViewHeight(qreal v) {
     if (qFuzzyCompare(v, m_height)) return;
     m_height = v;
     emit viewportChanged();
+    sichtMelden();
     follow(false);
 }
 
@@ -352,7 +392,7 @@ void CodeViewport::follow(bool erzwungen) {
     if (!m_aktiv || m_height <= 0) return;
     //  Das Laden setzt das Flag nach dem Dokumenttausch, `setText` setzt es Qt selbst.
     nimmSichtfenster();
-    const qreal vor = m_height * kVorlauf;
+    const qreal vor = m_imZug ? 0 : m_height * kVorlauf;
     const bool senkrecht = m_top - vor / 2 >= m_von && m_top + m_height + vor / 2 <= m_bis;
     const bool waagrecht = m_left - m_width / 2 >= m_hVon && m_left + m_width * 1.5 <= m_hBis;
     if (!erzwungen && senkrecht && waagrecht) return;
@@ -417,11 +457,12 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         if (r.top() + pad.y() > m_bis) break;
         if (r.bottom() + pad.y() < m_von) continue;
         const QPointF lp = tl->position();
-        //  Ein riesiger umbrochener Absatz rastert nur seine Zeilen im Bereich.
+        //  Ein riesiger umbrochener Absatz rastert nur seine Zeilen im Bereich, im Zug jeder Block (das Bild lebt nur ein
+        //  Bild lang).
         const int n = tl->lineCount();
         int erste = 0;
         int anzahl = -1;
-        if (r.height() > bereich) {
+        if (r.height() > bereich || (m_imZug && (r.top() + pad.y() < m_von || r.bottom() + pad.y() > m_bis))) {
             const qreal y0 = pad.y() + lp.y();
             while (erste < n && y0 + tl->lineAt(erste).rect().bottom() < m_von) ++erste;
             int letzte = erste;

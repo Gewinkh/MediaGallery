@@ -693,9 +693,9 @@ enum class StringKey {
     CreateFileDone,            // Statuszeile: Erstellt: %1
     CreateFileFailed,          // Statuszeile: Erstellen fehlgeschlagen
 
-    CtxDeleteFile,             // Kontextmenü-Eintrag „Datei löschen…"
+    CtxDeleteFile,             // Kontextmenü-Eintrag „Datei löschen"
     CtxCopyFiles,              // Kontextmenü „Kopieren" (Strg+C)
-    CtxDeleteSelection,        // „%1 Objekte löschen…" (Mehrfachauswahl)
+    CtxDeleteSelection,        // „%1 Objekte löschen" (Mehrfachauswahl)
     SelDeleteTitle,            // Rückfrage-Titel „Mehrere löschen?"
     SelDeleteText,             // „%1 Objekte wandern in den Papierkorb."
     SelCountStatus,            // Statuszeile „%1 ausgewählt"
@@ -713,7 +713,7 @@ enum class StringKey {
     AudioEqPresetDownTip,      // Hilfetext: eine Zeile nach unten
     AudioEqPresetNewTitle,     // „Neue Voreinstellung"
     AudioEqPresetOverwriteTitle, // „Vorhandene überschreiben"
-    CtxRenameFile,             // Kontextmenü-Eintrag „Umbenennen…"
+    CtxRenameFile,             // Kontextmenü-Eintrag „Umbenennen"
     MenuDocument,              // Menü der Kachel-Kopfleiste („Dokument")
     PanelSearchTag,            // Suchfeld im Tag-Abschnitt
     PanelSearchCategory,       // Suchfeld im Kategorien-Abschnitt

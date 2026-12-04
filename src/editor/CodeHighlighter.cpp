@@ -10,6 +10,7 @@
 #include "editor/LanguageTable.h"
 #include "editor/MarkdownRender.h"
 #include "editor/SyntaxScanner.h"
+#include "editor/SteppedLayout.h"
 
 
 #include <QAbstractTextDocumentLayout>
@@ -238,6 +239,11 @@ void CodeHighlighter::starten(const QString& pfad) {
         opt.setTextDirection(md::inhaltsRichtung(*roh, v.ohneRichtung));
         roh.reset();
         auto doc = std::make_unique<QTextDocument>();
+        //  Vor allem anderen: ein spaeter getauschtes Layout legte das ganze Dokument noch einmal aus.
+        //  MG_EDITOR_STUFEN=0 laesst Qts Layout allein (Vergleichslaeufe).
+        static const bool gestuft = qgetenv("MG_EDITOR_STUFEN") != "0";
+        SteppedLayout* stufen = gestuft ? new SteppedLayout(doc.get()) : nullptr;
+        if (stufen) doc->setDocumentLayout(stufen);
         doc->setDefaultFont(schrift);
         doc->setDocumentMargin(rand);
         doc->setUseDesignMetrics(designMetrik);
@@ -251,7 +257,10 @@ void CodeHighlighter::starten(const QString& pfad) {
         faerber->setLanguageId(sprache);
         doc->setPlainText(text);
         if (abort->load()) return;
-        if (v.width > 0) md::layoutAbschliessen(*doc, abort.get());
+        if (v.width > 0) {
+            if (stufen) stufen->vollenden(abort.get());
+            md::layoutAbschliessen(*doc, abort.get());
+        }
         if (abort->load()) return;
         doc->setProperty(kFoldVorrat, QVariant::fromValue(std::move(falt)));
         doc->setProperty(kProblemVorrat, QVariant::fromValue(std::move(probleme)));
@@ -359,9 +368,31 @@ void CodeHighlighter::neuAufbauen() {
 
     // `QQuickTextEdit` setzt die Textoptionen neu, sobald sich Umbruch oder Ausrichtung ändern - dabei fällt die
     // Tabulatorbreite auf Qts 80 px zurück. Deshalb nach JEDER Layout-Änderung erneut setzen.
-    if (auto* lay = doc->documentLayout())
-        connect(lay, &QAbstractTextDocumentLayout::documentSizeChanged,
-                this, [this] { tabBreiteAnwenden(); });
+    if (auto* lay = doc->documentLayout()) {
+        connect(lay, &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] {
+            tabBreiteAnwenden();
+            emit naturalWidthChanged();
+        });
+        if (auto* stufen = qobject_cast<SteppedLayout*>(lay)) {
+            connect(stufen, &SteppedLayout::verschoben, this, &CodeHighlighter::layoutShifted,
+                    Qt::UniqueConnection);
+            stufen->setAnzeige(m_quickDoc->parent());
+        }
+    }
+    emit naturalWidthChanged();
+}
+
+qreal CodeHighlighter::naturalWidth() const {
+    const QTextDocument* doc = m_quickDoc ? m_quickDoc->textDocument() : nullptr;
+    if (!doc) return 0;
+    if (const auto* stufen = qobject_cast<const SteppedLayout*>(doc->documentLayout()))
+        return stufen->natuerlicheBreite();
+    return doc->idealWidth();
+}
+
+bool CodeHighlighter::steppedLayout() const {
+    const QTextDocument* doc = m_quickDoc ? m_quickDoc->textDocument() : nullptr;
+    return doc && qobject_cast<const SteppedLayout*>(doc->documentLayout());
 }
 
 void CodeHighlighter::setTabWidth(int zeichen) {
