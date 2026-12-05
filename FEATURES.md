@@ -102,18 +102,20 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 ---
 
 ## Markdown Viewer
-- `.md` / `.markdown` open **formatted**: headings, lists (also nested and numbered), task lists, tables with column alignment, quotes, links, images, footnotes and horizontal lines; the app draws only the text and table lines near the visible part itself, so even a 750 KB file needs about 60 MB of memory, and scrolling into a table with thousands of cells runs as smoothly as plain text, also in software graphics mode
+- `.md` / `.markdown` open **formatted**: headings, lists (also nested and numbered, with muted bullets and numbers), task lists (an empty box, or a filled box with a tick when done; a click on the box ticks or unticks it and saves that one character in the file at once, the PDF export draws the same boxes), tables with column alignment, quotes (a tinted box with a bar on the left; `> [!info]`, `[!tip]` and other callouts with a small label in the accent colour and their title in bold on its own line), links, images, footnotes and horizontal lines; the app draws only the text and table lines near the visible part itself, so even a 750 KB file needs about 60 MB of memory, and scrolling into a table with thousands of cells runs as smoothly as plain text, also in software graphics mode
 - **Code blocks** look like a terminal window, with rounded corners, the language in the title bar and a **copy button** at the top right; the code is coloured like in the text editor, e.g. C, assembly, shell or Python; a selection can start inside a code block and continue past it
-- Hidden **hints** (`<details>`) stay folded until you click them
-- A metadata block at the top of the file (front matter between `---` lines) appears as a card; lists and single words in it are shown as labels
-- Resizing a large document (window edge or split divider): the formatted view re-wraps what you see in every frame while you drag, tables included, and lays out the rest in the background, with the same line at the top; the editable view keeps its width while you drag and re-wraps once you stop; small files re-wrap live
+- **Tables** in two styles, chosen under *Settings ▸ View ▸ Markdown: tables*: *slim* (default; header in small grey capitals with a tinted rule under it, thin lines between rows, no vertical lines) or *full* (complete grid with a bold header on a shaded band); an open file switches without reopening, and the PDF export follows the choice
+- **Expandable boxes** (`<details>`): a tinted box with its title in bold (the `<summary>`, or *Details* without one) stays folded until you click it and folds again on the next click; `<details open>` starts unfolded; the box can sit on one line (`<details><summary>SON</summary>hello</details>` shows *SON* and unfolds to *hello*) or span many lines with lists, code and nested boxes inside, and only what stands between the tags is folded
+- A metadata block at the top of the file (front matter between `---` lines) appears as label and value rows above a thin line; lists and single words in it are shown as labels
+- Resizing a large document (window edge or split divider): the formatted view re-wraps what you see in every frame while you drag, tables included, and lays out the rest in the background, with the same line at the top; the editable view re-wraps what you see at every step too and lays out the rest in steps; small files re-wrap live
 - The button at the top right, or the **Document** menu, switches to the **editable text** and back; both stay at the same place in the file, changes appear as soon as you switch back, and undo keeps working in the text
 - Links jump to headings in the same file, open other files, or open web addresses in the browser
-- Text can be selected and copied; colours follow the text editor's colour profile
+- **On this page**: when the window is wide enough, a table of contents sits right of the text; it marks the section you are reading, jumps on a click and scrolls on its own when it is longer than the window. The column is headed by the file's title (its only level-1 heading) or *On this page*; the gap to the text widens gradually up to twice its size in wide windows. The text moves left to make room; in a narrow window or half of the split screen it stays away
+- Text can be selected and copied; all colours, the table of contents and the boxes included, follow the text editor's colour profile and change with it while the file is open
 - **Save as PDF** (*Document ▸ Save as PDF*), the same window as for text:
   - *As shown*: exactly like the view, including the terminal-style code blocks and the colours
   - *Printer-friendly*: white paper, black and grey only; code blocks get a thin frame instead of a dark area, which saves ink
-  - Portrait or landscape; all pages, a range or single pages picked from previews; open hints are printed open
+  - Portrait or landscape; all pages, a range or single pages picked from previews; open hints are printed open; switching the style while the window is open only prepares the newest choice
   - Links stay clickable in the PDF: web addresses open in the browser, links to headings and footnotes jump to their page
 
 ## HTML Viewer

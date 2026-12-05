@@ -66,6 +66,8 @@ public:
 signals:
     // Alles unterhalb von `ab` ist um `um` gerueckt; die Ansicht zieht nach, damit die oberste Zeile stehen bleibt.
     void verschoben(qreal ab, qreal um);
+    // Formate, Sichtbarkeit oder Inhalt eines Bereichs neu; Breite, Schrift und Umbruch allein melden es nicht.
+    void formatsChanged();
 
 protected:
     void documentChanged(int from, int oldLength, int length) override;
@@ -103,6 +105,14 @@ private:
     void zaehlen(uint8_t art, int richtung);
     int32_t maxNatur() const;
     int32_t auslegen(const QTextBlock& b, int k, bool puffer);
+    //  Was eine Schaetzung je Block braucht, einmal je Vorgabe bestimmt: die Breitenschritte laufen ueber alle Bloecke.
+    struct Schaetzung {
+        qreal breite;
+        int32_t zeilenHoehe;
+        bool umbruch;
+        int32_t operator()(float textBreite) const;
+    };
+    Schaetzung schaetzung() const;
     int32_t schaetzen(const QTextBlock& b, int k);
     void sichern(const QTextBlock& b, int k, bool puffer, bool auffangen);
     int64_t auffangen(int k, int64_t delta);

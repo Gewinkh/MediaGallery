@@ -202,6 +202,7 @@ private:
     QHash<int, CancelFlag>  m_flags;       // docId -> kooperatives Abbruch-Flag
     QHash<int, std::shared_ptr<std::atomic<int>>> m_focus;   // docId -> betrachtete Seite
     QHash<int, QColor>      m_tint;        // docId -> Grundton der ersten Seite
+    QHash<int, QString>     m_stand;       // docId -> Groesse und Aenderungszeit beim Start des Laufs
     QList<int>              m_lruOrder;    // LRU-Reihenfolge der docIds (alt -> neu)
     int                     m_nextId = 1;  // 0 bleibt frei (= "ungueltig" in QML)
 };

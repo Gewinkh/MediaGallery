@@ -683,6 +683,13 @@ void AppSettings::setTileArrangement(TileArrangement a) {
     m_settings.setValue("grid/arrangement", static_cast<int>(a));
     emit tileArrangementChanged();
 }
+bool AppSettings::markdownTablesFull() const { return m_settings.value("ui/markdownTablesFull", false).toBool(); }
+void AppSettings::setMarkdownTablesFull(bool v) {
+    if (v == markdownTablesFull()) return;
+    m_settings.setValue("ui/markdownTablesFull", v);
+    emit markdownTablesChanged();
+}
+
 int  AppSettings::manualAreaWidth()  const { return m_settings.value("grid/manualAreaWidth", 800).toInt(); }
 void AppSettings::setManualAreaWidth(int w) { m_settings.setValue("grid/manualAreaWidth", qMax(40, w)); }
 

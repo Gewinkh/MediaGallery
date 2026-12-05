@@ -250,6 +250,21 @@ bool isDetailsClose(QStringView l) {
     return l.trimmed().startsWith(u"</details", Qt::CaseInsensitive);
 }
 
+// Stelle des `</details>`, das `tiefe` auf 0 bringt, sonst -1; Paare innerhalb desselben Stuecks zaehlen mit. So endet
+// `<details> hallo </details>` auf seiner Zeile, statt alles bis zum Dateiende zu schlucken.
+qsizetype detailsSchluss(QStringView s, int& tiefe) {
+    for (qsizetype k = s.indexOf(u'<'); k >= 0; k = s.indexOf(u'<', k + 1)) {
+        const QStringView r = s.mid(k);
+        if (r.startsWith(u"</details", Qt::CaseInsensitive)) {
+            if (--tiefe == 0) return k;
+        } else if (r.startsWith(u"<details", Qt::CaseInsensitive)
+                   && (r.size() == 8 || r[8] == u'>' || isSpace(r[8]))) {
+            ++tiefe;
+        }
+    }
+    return -1;
+}
+
 bool isHtmlCommentStart(QStringView l) {
     return indentOf(l) <= 3 && leftTrimmed(l).startsWith(u"<!--");
 }
@@ -588,13 +603,21 @@ QList<Block> BlockParser::parse(const QStringList& lines, int depth, bool* blank
             ++i;
             // Die Summary steht auf derselben Zeile oder auf den naechsten; was hinter `</summary>` folgt, ist Inhalt.
             QString buf = after;
-            int probe = i;
-            while (!buf.contains(u"<summary", Qt::CaseInsensitive) && probe < n && isBlank(lines[probe]))
-                ++probe;
-            if (!buf.contains(u"<summary", Qt::CaseInsensitive) && probe < n
-                && leftTrimmed(lines[probe]).startsWith(u"<summary", Qt::CaseInsensitive)) {
-                buf += lines[probe];
-                i = probe + 1;
+            int tiefe = 1;
+            //  Inhalt auf der Zeile des Tags: endet er dort schon, gehoert nichts Weiteres hinein.
+            const auto erstesStueck = [&tiefe](QStringView s, QStringList& content) {
+                const qsizetype zu = detailsSchluss(s, tiefe);
+                if (zu >= 0) s = s.left(zu);
+                if (!isBlank(s)) content << s.trimmed().toString();
+            };
+            int vorab = 1;
+            if (!buf.contains(u"<summary", Qt::CaseInsensitive) && detailsSchluss(buf, vorab) < 0) {
+                int probe = i;
+                while (probe < n && isBlank(lines[probe])) ++probe;
+                if (probe < n && leftTrimmed(lines[probe]).startsWith(u"<summary", Qt::CaseInsensitive)) {
+                    buf += lines[probe];
+                    i = probe + 1;
+                }
             }
             QStringList content;
             const int so = buf.indexOf(u"<summary", 0, Qt::CaseInsensitive);
@@ -606,18 +629,19 @@ QList<Block> BlockParser::parse(const QStringList& lines, int depth, bool* blank
                 const int sc = buf.indexOf(u"</summary>", 0, Qt::CaseInsensitive);
                 if (gt >= 0 && sc > gt) {
                     b.text = buf.mid(gt + 1, sc - gt - 1).trimmed();
-                    const QString rest = buf.mid(sc + 10);
-                    if (!isBlank(rest)) content << rest.trimmed();
+                    erstesStueck(QStringView(buf).mid(sc + 10), content);
                 } else {
                     b.text = buf.mid(so).trimmed();
                 }
-            } else if (!isBlank(buf)) {
-                content << buf.trimmed();
+            } else {
+                erstesStueck(buf, content);
             }
-            int tiefe = 1;
+            //  Quellzeile des ersten Inhalts; danach folgen die Zeilen lueckenlos. Exakt, weil ein Haken darin die Datei
+            //  an dieser Zeile schreibt.
+            int ersteZeile = content.isEmpty() ? i : i - 1;
             Fence g;
             bool inFence = false;
-            while (i < n) {
+            while (tiefe > 0 && i < n) {
                 const QString& x = lines[i];
                 if (inFence) {
                     if (fenceClose(x, g)) inFence = false;
@@ -642,10 +666,12 @@ QList<Block> BlockParser::parse(const QStringList& lines, int depth, bool* blank
                 content << x;
                 ++i;
             }
-            if (content.size() && content.first().isEmpty()) content.removeFirst();
+            if (content.size() && content.first().isEmpty()) {
+                content.removeFirst();
+                ++ersteZeile;
+            }
             b.children = parse(content, depth + 1, nullptr);
-            //  Der Inhalt beginnt meist hinter der Summary-Zeile; genauer muss es fuer die Rollstelle nicht sein.
-            verschiebe(b.children, anfang + 1);
+            verschiebe(b.children, ersteZeile);
             push(std::move(b));
             continue;
         }

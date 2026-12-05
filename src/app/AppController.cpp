@@ -34,6 +34,8 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <QGuiApplication>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QClipboard>
 #include <QMimeData>
 #include <QUrl>
@@ -59,6 +61,7 @@ AppController::AppController(ISettings& settings, QObject* parent)
     connect(&as, &AppSettings::languageChanged,    this, &AppController::languageChanged);
     connect(&as, &AppSettings::tileSizeChanged,        this, &AppController::tileSizeChanged);
     connect(&as, &AppSettings::tileArrangementChanged, this, &AppController::tileArrangementChanged);
+    connect(&as, &AppSettings::markdownTablesChanged, this, &AppController::markdownTablesChanged);
     connect(&as, &AppSettings::autoSaveSettingsChanged, this, &AppController::autoSaveChanged);
 
     m_panesModel = new PaneListModel(m_panes, this);
@@ -1450,6 +1453,13 @@ void AppController::setTileArrangement(int arrangement) {
     m_settings.sync();
 }
 
+bool AppController::markdownTablesFull() const { return AppSettings::instance().markdownTablesFull(); }
+
+void AppController::setMarkdownTablesFull(bool full) {
+    AppSettings::instance().setMarkdownTablesFull(full);
+    m_settings.sync();
+}
+
 void AppController::setManualAreaWidth(int w) {
     const int nw = qMax(40, w);
     if (m_settings.manualAreaWidth() == nw) return;
@@ -1981,8 +1991,11 @@ QFont AppController::fallbackFont(const QString& family, qreal pixelSize,
     // Führende Familie (Latein/Wahl) + Naskh-/CJK-Rückfall je Glyphe. Nicht
     // installierte Familien überspringt Qt stillschweigend. Naskh VOR CJK, damit
     // arabischer Text nicht als System-Nastaliq landet.
+    // Einen Gattungsnamen wie "monospace" überspringt Qt in der Liste: Latein kam dann aus Noto Sans CJK (schmal,
+    // dreifach teurer im Auslegen). Der echte Name der Festbreiten-Systemschrift steht darum vorn.
+    static const QString festbreite = QFontInfo(QFontDatabase::systemFont(QFontDatabase::FixedFont)).family();
     f.setFamilies({
-        family,
+        family == QLatin1String("monospace") ? festbreite : family,
         QStringLiteral("Amiri"),
         QStringLiteral("Noto Naskh Arabic"),
         QStringLiteral("Noto Sans Arabic"),

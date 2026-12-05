@@ -2,6 +2,7 @@
 #include "editor/TextProblems.h"
 
 #include <QColor>
+#include <QImage>
 #include <QQuickPaintedItem>
 #include <QQuickTextDocument>
 #include <QTextBlock>
@@ -78,6 +79,7 @@ signals:
 protected:
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private:
     QTextDocument* doc() const;
@@ -94,6 +96,8 @@ private:
     //  Sichtbare Bloecke, aus dem Zwischenspeicher.
     int   sichtbareAnzahl() const;
     void  ziehen(qreal y);
+    void  balkenAlt() { ++m_stand; update(); }
+    void  balkenZeichnen(QPainter* p, qreal versatz, qreal hoch);
 
     QQuickTextDocument* m_quickDoc = nullptr;
     qreal  m_contentY = 0;
@@ -114,6 +118,11 @@ private:
     mutable bool m_zaehlungAlt = true;
     //  Blocknummern der sichtbaren Bloecke, nur solange etwas zugeklappt ist; sonst ist der Rang die Nummer.
     mutable std::vector<int> m_sichtbare;
+    //  Balken eines Ausschnitts ab Spaltenzeile `m_streifenOben`; gilt, solange `m_streifenStand == m_stand`.
+    QImage  m_streifen;
+    qreal   m_streifenOben = 0;
+    quint64 m_stand = 1;
+    quint64 m_streifenStand = 0;
 };
 
 }  // namespace mg::editor

@@ -188,6 +188,19 @@ Item {
         root._loading = false
     }
 
+    //  Ein Haken der gerenderten Markdown-Ansicht: nur dieses Zeichen, statt die Datei neu zu laden; die Historie bleibt,
+    //  Strg+Z nimmt den Haken zurueck. Falsch, wenn dort etwas anderes steht - dann liest der Aufrufer neu.
+    function setzeZeichen(line, column, text) {
+        const pos = foldBar.positionOfLine(line)
+        if (pos < 0 || root.dirty || syntax.loading) return false
+        const alt = editor.getText(pos + column, pos + column + 1)
+        if ((alt === " ") !== (text !== " ") || (alt !== " " && alt !== "x" && alt !== "X")) return false
+        root._loading = true
+        const ok = syntax.replaceAt(pos + column, alt, text)
+        root._loading = false
+        return ok
+    }
+
     //  Leseposition als Zeile fuer die gerenderte Markdown-Ansicht derselben Datei und zurueck.
     function topSourceLine() {
         if (syntax.loading && root._haltZeile >= 0) return root._haltZeile
@@ -413,6 +426,15 @@ Item {
         foldBar.hasRegions && foldBar.documentHeight > 0
             ? foldBar.documentHeight + editor.topPadding + editor.bottomPadding
             : editor.paintedHeight
+    readonly property real _inhaltHoehe: Math.max(_textHoehe, flick.height)
+    // Das Textfeld wächst mit einem Achtel Vorrat und schrumpft erst in Ruhe: jede Höhenänderung zählt in Qts
+    // `updateSize` alle Blöcke durch, beim Teilerzug sonst je Schritt ein zweites Mal.
+    property real _feldHoehe: 0
+    on_InhaltHoeheChanged: {
+        if (_inhaltHoehe > _feldHoehe) { _feldHoehe = _inhaltHoehe * 1.125; feldRuhe.stop() }
+        else if (_inhaltHoehe < _feldHoehe) feldRuhe.restart()
+    }
+    Timer { id: feldRuhe; interval: 300; onTriggered: root._feldHoehe = root._inhaltHoehe }
 
     // Gerechnet wird über die SZENEN-Position: `point.position` steht in Koordinaten des Textfeldes, und das
     // wandert beim Rollen unter dem stillstehenden Zeiger weg - der Abstand wäre nach dem ersten Schritt falsch.
@@ -597,7 +619,7 @@ Item {
         contentWidth: root._wrap ? width : editor.width
         // Beim Falten weiß `paintedHeight` nichts von den verborgenen Zeilen (gemessen: Dokument 68017 px,
         // `paintedHeight` blieb bei 85017), und sie dazu zu bewegen kostete einen Sprung an den Dateianfang.
-        contentHeight: editor.height
+        contentHeight: root._inhaltHoehe
         onContentHeightChanged: {
             if (root._haltZeile >= 0) { root._zeigeZeile(root._haltZeile); return }
             const max = Math.max(0, contentHeight - height)
@@ -674,7 +696,7 @@ Item {
             width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width)
                               : Math.max(syntax.steppedLayout ? syntax.naturalWidth + leftPadding + rightPadding
                                                               : implicitWidth, flick.width)
-            height: Math.max(root._textHoehe, flick.height)
+            height: Math.max(root._feldHoehe, root._inhaltHoehe)
             onCursorPositionChanged: root._cursorInsSichtfeld()
 
             // Die drei Punkte SIND der Knopf, nicht nur eine Marke. Ein `TapHandler` nimmt den Zeiger nur passiv - das

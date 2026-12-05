@@ -137,16 +137,15 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Fix**: **Markdown**: Reopening large files no longer displays them in a narrow column while loading.
-- **Fix**: **Split screen**: Opening or closing files in one half no longer affects the other half.
-- **Improvement**: **Gallery**: Tiles now reflow continuously while dragging the split divider.
-- **Change**: **Text editor**: Shift+mouse wheel now scrolls horizontally in the expected direction.
-- **Fix**: **Text editor**: Improved cursor tracking, line highlighting, horizontal scrolling and handling of clicks near folded or hidden lines.
-- **Improvement**: **Text editor**: The overview can now be navigated across the entire file, with more accurate dragging and click positioning.
-- **Improvement**: **Text editor**: Large files now resize and reflow more smoothly, with immediate responses when closing the overview, typing, undoing or folding.
-- **Improvement**: **Text editor**: Scrolling large files is smoother in software mode thanks to optimized text rendering.
-- **Improvement**: **Markdown**: Large documents now reflow smoothly during split resizing in both formatted and editable views, including tables.
-- **Fix**: **Text editor**: Closing the overview restores the full text width without leaving an empty gap.
+- **Fix**: **Text editor**: Fixed initial scrolling stutters and an OpenGL crash when switching Markdown files to editable text.
+- **Improvement**: **Markdown**: PDF export is about a third faster, and changing export options no longer causes unnecessary delays.
+- **Fix**: **PDF**: Re-exported files now display their own page previews instead of outdated ones.
+- **New**: **Markdown**: Task lists can now be checked directly in the formatted view, with changes saved to the file immediately.
+- **New**: **Markdown**: Added two table styles (*Slim* and *Full*), styled quotes and callouts, and an interactive *On this page* table of contents.
+- **Change**: **Markdown**: Metadata is now displayed as compact label and value rows instead of a card.
+- **Fix**: **Markdown**: Inline HTML details elements no longer hide the content that follows them.
+- **Improvement**: **Text editor and Gallery**: Split resizing is smoother in software mode, including with large files and image previews.
+- **Fix**: **Text editor**: The system's monospace font is now used consistently instead of an incorrect fallback font.
 
 ---
 

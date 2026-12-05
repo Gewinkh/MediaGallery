@@ -496,6 +496,7 @@ enum class StringKey {
     MarkdownTruncated,
     MarkdownCopyCode,
     MarkdownCopied,
+    MarkdownToc,
 
     // Batch 3: Filter-Tag-Hinzufügen, Kachel-Kontextmenü, Optionen-Buttons
     FilterAddTagBtn,           // "Hinzufügen" (Tag zur Filterliste)
@@ -785,6 +786,10 @@ enum class StringKey {
     SettingsViewExtractStyleHint,  // Einstellungen: Hinweistext
     ExtractStyleFrame,         // Einstellungen: „Rahmen"
     ExtractStyleOverlay,       // Einstellungen: „Überlagerung"
+    SettingsViewMdTables,      // Einstellungen: Gruppentitel Tabellen im gerenderten Markdown
+    SettingsViewMdTablesHint,
+    MdTablesSlim,
+    MdTablesFull,
     SettingsPdfPageEditLabel,   // Einstellungen ▸ Editor (PDF): Label über den Radios
     SettingsPdfPageEditHint,    // Einstellungen: Hinweistext
     SettingsPdfExportLabel,     // Einstellungen ▸ Editor (PDF): Label über den Export-Radios

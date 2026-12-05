@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <QAbstractTextDocumentLayout>
+#include <QFontMetricsF>
 #include <QTextLayout>
 #include <QDir>
 #include <QFileInfo>
@@ -30,6 +31,25 @@ QColor mix(const QColor& a, const QColor& b, qreal t) {
 
 // Festbreite ohne Formung: der teuerste Teil des Auslegens faellt weg. Das Bild bleibt gleich, solange nichts da ist,
 // was Formung braucht; ab U+0300 beginnen kombinierende Zeichen, Arabisch und Emoji-Folgen.
+// `[!typ]` vorn im ersten Absatz eines Zitats, wahlweise `+`/`-` (Obsidian: klappbar), dann der Titel bis zum Zeilenende.
+bool calloutKopf(QStringView text, QString& typ, QString& titel, QString& rest) {
+    if (!text.startsWith(u"[!")) return false;
+    const qsizetype zu = text.indexOf(u']');
+    if (zu < 3) return false;
+    const QStringView t = text.mid(2, zu - 2);
+    for (const QChar ch : t)
+        if (!ch.isLetterOrNumber() && ch != u'-' && ch != u'_') return false;
+    qsizetype i = zu + 1;
+    if (i < text.size() && (text[i] == u'+' || text[i] == u'-')) ++i;
+    const qsizetype nl = text.indexOf(u'\n', i);
+    const QStringView zeile = nl < 0 ? text.mid(i) : text.mid(i, nl - i);
+    if (!zeile.isEmpty() && !zeile.front().isSpace()) return false;
+    typ = t.toString();
+    titel = zeile.trimmed().toString();
+    rest = nl < 0 ? QString() : text.mid(nl + 1).toString();
+    return true;
+}
+
 bool brauchtKeineFormung(QStringView text) {
     for (const QChar c : text)
         if (c.unicode() >= 0x0300) return false;
@@ -72,6 +92,7 @@ private:
 
     bool aborted() const { return m_abort && m_abort->load(std::memory_order_relaxed); }
     QTextCharFormat charFormat(const Ctx& c) const;
+    QTextCharFormat kapitaelchen() const;
     void beginBlock(const QTextBlockFormat& bf, const QTextCharFormat& cf);
     void afterFrame(QTextFrame* f, qreal gap);
     void beforeFrame();
@@ -84,6 +105,7 @@ private:
     void heading(const Block& b, const Ctx& c);
     void code(const Block& b, const Ctx& c);
     void quote(const Block& b, const Ctx& c);
+    void calloutAnfang(const QString& typ, const QString& titel, const QString& rest, const Ctx& c);
     void list(const Block& b, const Ctx& c);
     void table(const Block& b, const Ctx& c);
     void rule(const Ctx& c, qreal top, qreal bottom);
@@ -115,6 +137,12 @@ Builder::Builder(RenderedDocument* d, const Document& md, const RenderStyle& st,
     m_codeFg = p.colorFor(Tok::CodeSpan);
     m_mark = p.colorFor(Tok::Number);
     m_mark.setAlphaF(0.3f);
+    d->quoteLine = mix(p.text, p.background, 0.6);
+    d->accent = m_codeFg;
+    d->fullTables = st.fullTables;
+    //  Die Flaeche liegt ueber dem Text und hat seine Farbe: Buchstaben bleiben, nur der Grund wird getoent.
+    d->tableHead = st.fullTables ? p.text : mix(m_codeFg, p.background, 0.5);
+    if (st.fullTables) d->tableHead.setAlphaF(0.07f);
     //  Einmal gebaut: `setFont` setzt jede Schrifteigenschaft einzeln, und das je Absatz und Tabellenzelle.
     m_cfText.setFont(m_st.body);
     m_cfText.setForeground(m_text);
@@ -123,6 +151,18 @@ Builder::Builder(RenderedDocument* d, const Document& md, const RenderStyle& st,
 }
 
 QTextCharFormat Builder::charFormat(const Ctx& c) const { return c.muted ? m_cfMuted : m_cfText; }
+
+QTextCharFormat Builder::kapitaelchen() const {
+    QFont klein = m_st.body;
+    klein.setPixelSize(qMax(8, qRound(m_px * 0.72)));
+    klein.setCapitalization(QFont::AllUppercase);
+    klein.setLetterSpacing(QFont::AbsoluteSpacing, 0.6);
+    klein.setWeight(QFont::DemiBold);
+    QTextCharFormat f;
+    f.setFont(klein);
+    f.setForeground(m_muted);
+    return f;
+}
 
 void Builder::spacer(qreal height) {
     QTextBlockFormat bf;
@@ -349,6 +389,8 @@ void Builder::heading(const Block& b, const Ctx& c) {
     cf.setFont(f);
     if (!c.muted) cf.setForeground(lvl == 6 ? m_muted : m_heading);
     beginBlock(bf, cf);
+    if (lvl <= 3 && c.indent == 0 && c.quoteDepth == 0)
+        m_doc->headings.append({lvl, m_cur.block().position(), plainText(runs).simplified()});
     inlines(runs, cf);
     sprungziel(m_cur.block(), slug);
     if (lvl <= 2) {
@@ -454,23 +496,64 @@ void Builder::code(const Block& b, const Ctx& c) {
     m_gap = m_px * 0.8;
 }
 
-// Das Zitat ist ein getoenter Kasten. Ein Balken am linken Rand geht mit der QML-Textflaeche nicht: sie zeichnet
-// keine einzelnen Zellkanten, Zellhintergruende nur so hoch wie der eigene Inhalt, und Rahmen mit Rand stuerzen ab.
+// Das Zitat ist ein getoenter Kasten; den Balken am linken Rand zeichnet `MarkdownGrid` aus `quotes`, denn Qts Rahmen
+// mit Rand stuerzen in der QML-Textflaeche ab.
 void Builder::quote(const Block& b, const Ctx& c) {
+    QString typ, titel, rest;
+    const bool hinweis = !b.children.isEmpty() && b.children.first().kind == Block::Paragraph &&
+                         calloutKopf(b.children.first().text, typ, titel, rest);
     // Durchscheinend: ein Code-Kasten der Oberflaeche liegt darunter und bliebe sonst verdeckt.
-    QColor toenung = m_st.palette.text;
-    toenung.setAlphaF(float(0.04 * (c.quoteDepth + 1)));
-    const Box kasten = box(c, toenung, m_px * 0.55);
+    QColor toenung = hinweis ? m_codeFg : m_st.palette.text;
+    toenung.setAlphaF(float(hinweis ? 0.07 : 0.04 * (c.quoteDepth + 1)));
+    const Box kasten = box(c, toenung, m_px * 0.9);
+    m_doc->quotes.append({kasten.innen, hinweis});
     Ctx innen;
     innen.muted = true;
     innen.quoteDepth = c.quoteDepth + 1;
-    blocks(b.children, innen);
+    if (hinweis) {
+        calloutAnfang(typ, titel, rest, innen);
+        blocks(b.children.mid(1), innen);
+    } else {
+        blocks(b.children, innen);
+    }
     if (!m_fresh) {
         QTextBlockFormat letzter = m_cur.blockFormat();
         letzter.setBottomMargin(0);
         m_cur.setBlockFormat(letzter);
     }
     closeBox(kasten, m_px * 0.8);
+}
+
+//  Etikett in Kapitaelchen, darunter der Titel fett in eigener Zeile wie in der Quelle, dann der Rest des Absatzes.
+void Builder::calloutAnfang(const QString& typ, const QString& titel, const QString& rest, const Ctx& c) {
+    QTextBlockFormat bf;
+    bf.setBottomMargin(m_px * 0.3);
+    QTextCharFormat cf = m_cfText;
+    QFont f = m_st.body;
+    f.setPixelSize(qRound(m_px * 0.72));
+    f.setBold(true);
+    f.setCapitalization(QFont::AllUppercase);
+    f.setLetterSpacing(QFont::AbsoluteSpacing, 1);
+    cf.setFont(f);
+    cf.setForeground(m_codeFg);
+    beginBlock(bf, cf);
+    m_cur.insertText(typ, cf);
+    const QTextCharFormat grund = charFormat(c);
+    if (!titel.isEmpty()) {
+        QTextBlockFormat kopf;
+        kopf.setBottomMargin(rest.isEmpty() ? m_px * 0.8 : m_px * 0.3);
+        kopf.setIndent(c.indent);
+        QTextCharFormat fett = m_cfText;
+        fett.setFontWeight(QFont::Bold);
+        beginBlock(kopf, fett);
+        inlines(parseInlines(titel, m_md.refs, m_md.footnotes), fett);
+    }
+    if (rest.isEmpty()) return;
+    QTextBlockFormat absatz;
+    absatz.setBottomMargin(c.tight ? m_px * 0.2 : m_px * 0.8);
+    absatz.setIndent(c.indent);
+    beginBlock(absatz, grund);
+    inlines(parseInlines(rest, m_md.refs, m_md.footnotes), grund);
 }
 
 void Builder::list(const Block& b, const Ctx& c) {
@@ -507,6 +590,10 @@ void Builder::list(const Block& b, const Ctx& c) {
         eigen.setBottomMargin(bf.bottomMargin());
         eigen.setIndent(0);
         m_cur.setBlockFormat(eigen);
+        //  Zeichen und Nummer gedaempft; Qt (PDF) und die eigene Zeichnung lesen beide das Zeichenformat des Blocks.
+        QTextCharFormat marke = m_cur.blockCharFormat();
+        marke.setForeground(m_muted);
+        m_cur.setBlockCharFormat(marke);
         if (!liste) liste = m_cur.createList(lf);
         else liste->add(m_cur.block());
 
@@ -529,6 +616,12 @@ void Builder::table(const Block& b, const Ctx& c) {
     //  Der Rand bleibt im Layout; ohne Stil malt ihn nur Qts Textflaeche nicht mehr.
     tf.setBorderStyle(m_st.qtTableLines ? QTextFrameFormat::BorderStyle_Solid : QTextFrameFormat::BorderStyle_None);
     tf.setCellSpacing(-1);
+    //  Schlank im PDF: Qt zeichnet Zellraender je Seite nur zusammenfallend, dort traegt jede Zelle ihre Unterkante.
+    const bool zellRaender = m_st.qtTableLines && !m_st.fullTables;
+    if (zellRaender) {
+        tf.setBorderCollapse(true);
+        tf.setBorder(0);
+    }
     tf.setCellPadding(m_px * 0.4);
     tf.setHeaderRowCount(1);
     tf.setMargin(0);
@@ -555,8 +648,23 @@ void Builder::table(const Block& b, const Ctx& c) {
             case Align::Right:  bf.setAlignment(Qt::AlignRight); break;
             default:            bf.setAlignment(Qt::AlignLeft); break;
             }
-            QTextCharFormat cf = charFormat(inner);
-            if (r == 0) cf.setFontWeight(QFont::Bold);
+            QTextCharFormat cf = r > 0 || m_st.fullTables ? charFormat(inner) : kapitaelchen();
+            if (r == 0 && m_st.fullTables) cf.setFontWeight(QFont::Bold);
+            if (m_st.qtTableLines && (zellRaender || (r == 0 && m_st.fullTables))) {
+                QTextTableCell zelle = t->cellAt(r, col);
+                QTextTableCellFormat zf = zelle.format().toTableCellFormat();
+                if (zellRaender) {
+                    zf.setBottomBorder(kTableLine);
+                    zf.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                    zf.setBottomBorderBrush(r == 0 ? m_doc->tableHead : m_border);
+                    for (auto s : {&QTextTableCellFormat::setTopBorder, &QTextTableCellFormat::setLeftBorder,
+                                   &QTextTableCellFormat::setRightBorder})
+                        (zf.*s)(0);
+                } else {
+                    zf.setBackground(m_doc->tableHead);
+                }
+                zelle.setFormat(zf);
+            }
             m_cur.setBlockFormat(bf);
             //  Kein Blockzeichenformat: es landete in der Zellmarke, und Qt kopiert die bei jeder Lagefrage einer Zelle,
             //  beim Rollen fuer jede Zelle oberhalb des Sichtfensters. Leere Zellen nehmen die Grundschrift, gleich hoch.
@@ -591,36 +699,18 @@ void Builder::details(const Block& b, const Ctx& c) {
     if (offen) blocks(b.children, c);
 }
 
-// Die Frontmatter als Karte: der Rahmen haelt den Platz, Ecken und Akzentstrich zeichnet die Oberflaeche. Innen
-// eine Tabelle ohne Linien; Listen und einzelne Woerter werden zu Etiketten.
+// Die Frontmatter als Zeilen Schluessel/Wert buendig mit dem Text, darunter eine Linie; eine Tabelle ohne Linien,
+// Listen und einzelne Woerter werden zu Etiketten.
 void Builder::frontMatter(const Block& b) {
-    beforeFrame();
-    QTextFrameFormat ff;
-    ff.setBorder(0);
-    ff.setPadding(m_px * 0.7);
-    ff.setMargin(0);
-    QTextFrame* f = m_cur.insertFrame(ff);
-    m_doc->metaFrame = f;
-    m_fresh = true;
-    m_afterFrame = false;
-
     QTextTableFormat tf;
     tf.setBorder(0);
     tf.setCellSpacing(0);
     tf.setCellPadding(m_px * 0.2);
     tf.setMargin(0);
-    tf.setLeftMargin(m_px * 0.7);
     beforeFrame();
     QTextTable* t = m_cur.insertTable(int(b.pairs.size()), 2, tf);
 
-    QTextCharFormat schluessel;
-    QFont klein = m_st.body;
-    klein.setPixelSize(qMax(8, qRound(m_px * 0.72)));
-    klein.setCapitalization(QFont::AllUppercase);
-    klein.setLetterSpacing(QFont::AbsoluteSpacing, 0.6);
-    klein.setWeight(QFont::DemiBold);
-    schluessel.setFont(klein);
-    schluessel.setForeground(m_muted);
+    const QTextCharFormat schluessel = kapitaelchen();
     QTextCharFormat wert;
     QFont normal = m_st.body;
     normal.setPixelSize(qMax(8, qRound(m_px * 0.9)));
@@ -636,6 +726,10 @@ void Builder::frontMatter(const Block& b) {
             QTextTableCell zelle = t->cellAt(r, col);
             QTextTableCellFormat zf = zelle.format().toTableCellFormat();
             zf.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+            if (col == 0) {
+                zf.setLeftPadding(0);
+                zf.setRightPadding(m_px * 1.2);
+            }
             zelle.setFormat(zf);
         }
         QTextCursor kc = t->cellAt(r, 0).firstCursorPosition();
@@ -660,10 +754,8 @@ void Builder::frontMatter(const Block& b) {
             vc.insertText(QString(QChar(0x2009)) + teile[i] + QChar(0x2009), etikett);
         }
     }
-    m_cur = t->lastCursorPosition();
-    m_cur.movePosition(QTextCursor::NextBlock);
-    spacer(0);
-    afterFrame(f, m_px * 1.4);
+    afterFrame(t, m_px * 0.7);
+    rule(Ctx{}, m_px * 0.7, m_px * 1.4);
 }
 
 void Builder::footnotes() {
@@ -722,6 +814,7 @@ void Builder::run() {
     blocks(m_md.blocks, Ctx{});
     footnotes();
     m_doc->text = m_text;
+    m_doc->background = m_st.palette.background;
     if (!m_st.qtTableLines) farbbereiche();
     klammer.endEditBlock();
 }
@@ -790,6 +883,13 @@ RenderedDocument* buildDocument(const Document& doc, const RenderStyle& style, c
     auto* d = new RenderedDocument;
     d->setUndoRedoEnabled(false);
     Builder(d, doc, style, abort).run();
+    //  Ein einzelnes H1 ist der Titel, kein Abschnitt: im Verzeichnis rueckte es sonst alles andere ein.
+    QList<Ueberschrift>& h = d->headings;
+    const auto istH1 = [](const Ueberschrift& u) { return u.level == 1; };
+    if (std::count_if(h.cbegin(), h.cend(), istH1) == 1) {
+        d->title = std::find_if(h.cbegin(), h.cend(), istH1)->text;
+        h.removeIf(istH1);
+    }
     return d;
 }
 
@@ -840,6 +940,40 @@ int sourceLineAt(const RenderedDocument& doc, int position) {
     return it == z.cbegin() ? (z.isEmpty() ? -1 : z.first().second) : std::prev(it)->second;
 }
 
+QRectF kaestchenLage(const QTextBlock& b, const QTextLayout* tl, QPointF pos) {
+    const QFontMetricsF fm(b.charFormat().font().resolve(b.document()->defaultFont()));
+    const qreal seite = std::round(fm.ascent() * 0.8);
+    const QTextLine erste = tl->lineAt(0);
+    const qreal abstand = fm.horizontalAdvance(QLatin1Char(' '));
+    const qreal x = b.textDirection() == Qt::RightToLeft ? erste.x() + erste.width() + abstand
+                                                        : erste.x() - abstand - seite;
+    const qreal y = erste.y() + erste.ascent() - fm.capHeight() / 2 - seite / 2;
+    return QRectF(std::round(pos.x() + x), std::round(pos.y() + y), seite, seite);
+}
+
+void maleKaestchen(QPainter& p, const QRectF& r, bool erledigt, const QColor& rand, const QColor& akzent,
+                   const QColor& grund) {
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal seite = r.width();
+    const qreal rund = seite * 0.2;
+    if (erledigt) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(akzent);
+        p.drawRoundedRect(r, rund, rund);
+        p.setPen(QPen(grund, seite * 0.14, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        const QPointF o = r.topLeft();
+        p.drawPolyline(QPolygonF{o + QPointF(seite * 0.25, seite * 0.52), o + QPointF(seite * 0.43, seite * 0.7),
+                                 o + QPointF(seite * 0.76, seite * 0.32)});
+    } else {
+        p.setPen(QPen(rand, 1.5));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), rund, rund);
+    }
+    p.restore();
+}
+
 int positionOfSourceLine(const RenderedDocument& doc, int line) {
     const auto& z = doc.sourceLines;
     if (z.isEmpty()) return -1;
@@ -875,8 +1009,7 @@ bool kopierbar(const QTextBlock& b, bool zelle) {
 std::unique_ptr<QTextLayout> vorschauLayout(const QTextBlock& b, bool zelle) {
     if (!kopierbar(b, zelle)) return nullptr;
     const QTextLayout* alt = b.layout();
-    const QString text = b.text();
-    auto tl = std::make_unique<QTextLayout>(text, b.document()->defaultFont());
+    QString text = b.text();
     //  Je Stueck die Schrift aus dem Zeichenformat und die Farbe aus dem Farbbereich darueber, ohne Ueberlappung: Qts
     //  Textknoten las sich ueberlagernde Bereiche als Grundfarbe. Verweise und Toenungen der Zeichenformate zeichnete
     //  das Blocklayout nicht, die Kopie also auch nicht.
@@ -889,11 +1022,15 @@ std::unique_ptr<QTextLayout> vorschauLayout(const QTextBlock& b, bool zelle) {
         const int start = frag.position() - b.position();
         QTextCharFormat form;
         form.setFont(cf.font(), QTextCharFormat::FontPropertiesSpecifiedOnly);
+        //  Grossschrift aus dem Format uebergeht ein freies QTextLayout; je Zeichen, damit die Laenge bleibt.
+        if (cf.fontCapitalization() == QFont::AllUppercase)
+            for (int i = start; i < start + frag.length() && i < text.size(); ++i) text[i] = text[i].toUpper();
         if (cf.hasProperty(QTextFormat::TextVerticalAlignment)) form.setVerticalAlignment(cf.verticalAlignment());
         while (k < farben.size() && farben[k].start + farben[k].length <= start) ++k;
         if (k < farben.size() && farben[k].start <= start) form.merge(farben[k].format);
         f.append({start, frag.length(), form});
     }
+    auto tl = std::make_unique<QTextLayout>(text, b.document()->defaultFont());
     tl->setFormats(f);
     tl->setTextOption(alt->textOption());
     tl->setCacheEnabled(true);
@@ -1017,6 +1154,7 @@ QList<qreal> spaltenInhalt(const TabellenSpalten& s, qreal textBreite) {
 //  tiefer (Zellabstand -1). Spalten aus beiden Kanten jeder Zelle: so stimmt es auch, wenn Qt die Spalten spiegelt.
 TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table) {
     TableGrid g;
+    g.slim = !doc.fullTables;
     const int rows = table->rows();
     const int cols = table->columns();
     if (rows == 0 || cols == 0) return g;
@@ -1050,7 +1188,7 @@ QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qre
     return o;
 }
 
-void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out) {
+void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf) {
     //  Die Pixelzeile, deren Mitte die Linie trifft - wie die Grafikkarte. Halbe Lagen zeichnete der Software-Renderer
     //  sonst verwaschen ueber zwei Zeilen.
     const auto pixel = [](qreal v) { return std::ceil(v - 0.5); };
@@ -1065,7 +1203,16 @@ void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF
         const qreal breite = pixel(g.cols.last()) + kTableLine - links;
         const auto r0 = std::lower_bound(g.rows.cbegin(), g.rows.cend(), von - kTableLine);
         const auto r1 = std::lower_bound(r0, g.rows.cend(), bis);
-        for (auto r = r0; r != r1; ++r) out.append(QRectF(links, pixel(*r), breite, kTableLine));
+        const auto unterKopf = g.rows.cbegin() + 1;
+        for (auto r = r0; r != r1; ++r) {
+            if (g.slim && r < unterKopf) continue;   // schlank ohne Linie ueber dem Kopf
+            (g.slim && r == unterKopf && kopf ? *kopf : out).append(QRectF(links, pixel(*r), breite, kTableLine));
+        }
+        if (!g.slim && kopf && g.rows[1] > von && g.rows[0] < bis) {
+            const qreal oben = pixel(g.rows[0]) + kTableLine;
+            kopf->append(QRectF(links + kTableLine, oben, breite - 2 * kTableLine, pixel(g.rows[1]) - oben));
+        }
+        if (g.slim) continue;
         //  Senkrechte nur ueber den beruehrten Teil: eine lange Tabelle reicht weit ueber das Fenster hinaus.
         const qreal oben = qMax(pixel(g.rows.first()), von);
         const qreal ende = qMin(pixel(g.rows.last()) + kTableLine, bis);

@@ -1,4 +1,5 @@
 #include "editor/TextMinimap.h"
+#include "editor/SteppedLayout.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QMouseEvent>
@@ -6,6 +7,8 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+
+#include <cmath>
 
 namespace mg::editor {
 namespace {
@@ -46,16 +49,23 @@ void TextMinimap::setDocument(QQuickTextDocument* d) {
 
     if (QTextDocument* neu = doc()) {
         connect(neu, &QTextDocument::contentsChanged, this,
-                [this] { m_zaehlungAlt = true; update(); });
-        //  Auch auf `update` des Layouts hoeren: der Faerber schreibt seine
-        //  Formate DORT hinein, ohne den Inhalt zu aendern - ohne dieses Signal
-        //  bliebe die Spalte nach dem ersten Faerben grau.
-        if (auto* lay = neu->documentLayout())
-            connect(lay, &QAbstractTextDocumentLayout::update, this,
-                    [this] { m_zaehlungAlt = true; update(); });
+                [this] { m_zaehlungAlt = true; balkenAlt(); });
+        //  Der Faerber schreibt Formate ohne Inhaltsaenderung, das meldet nur das Layout. `SteppedLayout` trennt es
+        //  von Breitenschritten, die die Balken nicht aendern; bei Qts Layout gilt jedes `update` als neue Faerbung.
+        //  Neu gezaehlt wird nur auf `updateBlock`: `TextFoldBar` sendet es nach jedem `setVisible`.
+        if (auto* lay = neu->documentLayout()) {
+            if (auto* stufen = qobject_cast<SteppedLayout*>(lay)) {
+                connect(stufen, &SteppedLayout::formatsChanged, this, [this] { balkenAlt(); });
+                connect(lay, &QAbstractTextDocumentLayout::update, this, [this] { update(); });
+            } else {
+                connect(lay, &QAbstractTextDocumentLayout::update, this, [this] { balkenAlt(); });
+            }
+            connect(lay, &QAbstractTextDocumentLayout::updateBlock, this,
+                    [this] { m_zaehlungAlt = true; balkenAlt(); });
+        }
     }
     emit documentChanged();
-    update();
+    balkenAlt();
 }
 
 void TextMinimap::setContentY(qreal v) {
@@ -80,7 +90,7 @@ void TextMinimap::setBackgroundColor(const QColor& c) {
 }
 void TextMinimap::setTextColor(const QColor& c) {
     if (c == m_textColor) return;
-    m_textColor = c; emit styleChanged(); update();
+    m_textColor = c; emit styleChanged(); balkenAlt();
 }
 void TextMinimap::setViewportColor(const QColor& c) {
     if (c == m_viewportColor) return;
@@ -168,14 +178,14 @@ void TextMinimap::setProblems(TextProblems* pr) {
     if (m_problems) disconnect(m_problems, nullptr, this, nullptr);
     m_problems = pr;
     if (m_problems)
-        connect(m_problems, &TextProblems::problemsChanged, this, [this] { update(); });
+        connect(m_problems, &TextProblems::problemsChanged, this, [this] { balkenAlt(); });
     emit problemsItemChanged();
-    update();
+    balkenAlt();
 }
 
 void TextMinimap::setProblemColor(const QColor& c) {
     if (c == m_problemColor) return;
-    m_problemColor = c; emit styleChanged(); update();
+    m_problemColor = c; emit styleChanged(); balkenAlt();
 }
 
 void TextMinimap::paint(QPainter* p) {
@@ -183,11 +193,31 @@ void TextMinimap::paint(QPainter* p) {
     if (m_borderColor.alpha() > 0)
         p->fillRect(QRectF(0, 0, 1, height()), m_borderColor);
 
-    QTextDocument* d = doc();
-    if (!d || width() <= 0) return;
+    if (!doc() || width() <= 0) return;
 
+    //  Die Balken haengen an Text, Formaten und Faltung, nicht an Breite oder Rollstand des Textes: ein Ausschnitt mit
+    //  einer Viertelhoehe Vorrat je Seite traegt Breitenschritte und kurzes Rollen, gezeichnet wird nur der Rahmen.
     const Lage sicht = lage(m_contentY);
-    const qreal versatz = sicht.versatz;
+    const qreal rand = std::ceil(height() / 4.0 / kZeilenhoehe) * kZeilenhoehe;
+    const qreal dpr = p->device()->devicePixelRatio();
+    const QSize groesse(int(std::ceil(width() * dpr)), int(std::ceil((height() + 2 * rand) * dpr)));
+    const qreal hoch = groesse.height() / dpr;
+    if (m_streifenStand != m_stand || m_streifen.size() != groesse || m_streifen.devicePixelRatio() != dpr
+        || sicht.versatz < m_streifenOben || sicht.versatz + height() > m_streifenOben + hoch) {
+        if (m_streifen.size() != groesse) m_streifen = QImage(groesse, QImage::Format_ARGB32_Premultiplied);
+        m_streifen.setDevicePixelRatio(dpr);
+        m_streifen.fill(Qt::transparent);
+        m_streifenOben = std::max(0.0, std::floor((sicht.versatz - rand) / kZeilenhoehe) * kZeilenhoehe);
+        QPainter q(&m_streifen);
+        balkenZeichnen(&q, m_streifenOben, hoch);
+        m_streifenStand = m_stand;
+    }
+    p->drawImage(QPointF(0, m_streifenOben - sicht.versatz), m_streifen);
+
+    if (m_contentH > 0 && m_viewportH > 0) p->fillRect(QRectF(0, sicht.oben, width(), sicht.hoch), m_viewportColor);
+}
+
+void TextMinimap::balkenZeichnen(QPainter* p, qreal versatz, qreal hoch) {
     const qreal zeichenB = width() / qreal(kSpalten);
 
     //  Gezaehlt wird ueber die SICHTBAREN Bloecke - eine zugeklappte Funktion
@@ -206,7 +236,7 @@ void TextMinimap::paint(QPainter* p) {
         if (!block.isVisible()) { block = block.next(); continue; }
         const qreal y = lfd * kZeilenhoehe - versatz;
         ++lfd;
-        if (y > height()) break;
+        if (y > hoch) break;
         if (y + kZeilenhoehe >= 0) {
             const QString text = block.text();
             //  Vom ersten bis zum letzten sichtbaren Zeichen - die Einrueckung
@@ -253,9 +283,14 @@ void TextMinimap::paint(QPainter* p) {
         }
         block = block.next();
     }
+}
 
-    //  Sichtfenster-Rahmen: wo man gerade steht.
-    if (m_contentH > 0 && m_viewportH > 0) p->fillRect(QRectF(0, sicht.oben, width(), sicht.hoch), m_viewportColor);
+void TextMinimap::itemChange(ItemChange change, const ItemChangeData& value) {
+    if (change == ItemVisibleHasChanged && !value.boolValue) {
+        m_streifen = QImage();
+        m_streifenStand = 0;
+    }
+    QQuickPaintedItem::itemChange(change, value);
 }
 
 //  Gezogen wird das Sichtfenster am gegriffenen Punkt: es bleibt unter dem Zeiger und erreicht oben den Anfang, unten

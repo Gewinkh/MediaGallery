@@ -792,7 +792,7 @@ QByteArray mergeGlyphRuns(const QByteArray& pdf) {
         QByteArray packed = fixed;
         if (s.flate) {
             bool ok = false;
-            packed = mg::zcodec::deflate(fixed, mg::zcodec::Wrap::Zlib, 9, &ok);
+            packed = mg::zcodec::deflate(fixed, mg::zcodec::Wrap::Zlib, 6, &ok);
             if (!ok) return pdf;
         }
         newBody.insert(job.content, buildStreamObject(job.content, packed, s.flate));
@@ -813,7 +813,7 @@ QByteArray mergeGlyphRuns(const QByteArray& pdf) {
         QByteArray packed = fixed;
         if (s.flate) {
             bool ok = false;
-            packed = mg::zcodec::deflate(fixed, mg::zcodec::Wrap::Zlib, 9, &ok);
+            packed = mg::zcodec::deflate(fixed, mg::zcodec::Wrap::Zlib, 6, &ok);
             if (!ok) continue;
         }
         newBody.insert(num, buildStreamObject(num, packed, s.flate));

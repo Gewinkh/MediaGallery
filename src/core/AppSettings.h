@@ -128,6 +128,9 @@ public:
     int  tileHeight() const override;
     void setTileSize(int w, int h);   // atomic: saves both + emits tileSizeChanged once
 
+    bool markdownTablesFull() const;  // gerendertes Markdown: volles Gitter statt schlanker Zeilenlinien
+    void setMarkdownTablesFull(bool v);
+
     bool optionsVisible() const override;
     void setOptionsVisible(bool v) override;
 
@@ -230,6 +233,7 @@ signals:
     void themeChanged();
     void tileSizeChanged();
     void tileArrangementChanged();
+    void markdownTablesChanged();
     void autoSaveSettingsChanged();
 
 private:

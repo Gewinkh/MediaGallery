@@ -1,6 +1,7 @@
 #include "editor/CodeViewport.h"
 
 #include "editor/SteppedLayout.h"
+#include "core/MemoryUtils.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QGuiApplication>
@@ -47,6 +48,7 @@ struct Teil {
     int stand = -1;
     qint64 bytes = 0;
     bool gesehen = false;
+    bool roh = false;                   // im Zug ohne Grund gerastert, nicht pixelgleich: in Ruhe neu
 };
 
 //  Transformknoten als Wurzel: neue Kinder eines schlichten Knotens zeichnete der Software-Renderer ohne die Lage.
@@ -186,6 +188,24 @@ void entmische(QImage& img, QRgb grund, const QList<QRect>& deckend) {
     }
 }
 
+//  Im Zug holt der Zeichner je Bild Megabytes neu; die festen Heap-Schwellen trimmten sie jedes Mal zurueck an den Kern
+//  (~2000 Seitenfehler je Bild). Gezaehlt, weil zwei Haelften zugleich ziehen.
+void heapBewegung(bool an) {
+#ifdef Q_OS_LINUX
+    static int laufend = 0;
+    if (an ? laufend++ > 0 : --laufend > 0) return;
+    if (an) {
+        mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        mallopt(M_TRIM_THRESHOLD, 64 << 20);
+    } else {
+        mg::festeHeapSchwellen();
+        mg::trimHeap();
+    }
+#else
+    Q_UNUSED(an);
+#endif
+}
+
 }  // namespace
 
 CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
@@ -194,6 +214,7 @@ CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
     m_zugRuhe.setInterval(kZugRuheMs);
     connect(&m_zugRuhe, &QTimer::timeout, this, [this] {
         m_imZug = false;
+        heapBewegung(false);
         follow(true);
     });
     connect(&m_blink, &QTimer::timeout, this, [this] {
@@ -203,6 +224,7 @@ CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
 }
 
 CodeViewport::~CodeViewport() {
+    if (m_imZug) heapBewegung(false);
     gibTextZurueck();
 }
 
@@ -277,6 +299,7 @@ void CodeViewport::pruefeAktiv() {
         for (const char* name : {"cursorRectangle", "cursorVisible", "cursorDelegate"}) an(name, "readCursor()");
         //  Schrift und Umbruchbreite aendern die Glyphen, ohne dass sich Text oder Formate eines Blocks aendern.
         m_conns << connect(m_text, &QQuickItem::widthChanged, this, [this] {
+            if (!m_imZug) heapBewegung(true);
             m_imZug = true;
             m_zugRuhe.start();
             neuerStand();
@@ -410,7 +433,8 @@ void CodeViewport::follow(bool erzwungen) {
 QVariantMap CodeViewport::stats() const {
     return {{QStringLiteral("active"), m_aktiv},
             {QStringLiteral("built"), m_gebaut.load()},
-            {QStringLiteral("liveBytes"), m_lebend.load()}};
+            {QStringLiteral("liveBytes"), m_lebend.load()},
+            {QStringLiteral("rawLive"), m_rohe.load()}};
 }
 
 QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
@@ -428,6 +452,9 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     }
     const bool pruefen = m_schmutz;
     m_schmutz = false;
+    //  Im Zug lebt ein Bild nur einen Schritt: Grund und entmische kosteten zwei Drittel des Rasterns, ohne sie sind
+    //  nur die Glyphenkanten ohne Gammamischung, bis 28/255 heller.
+    const bool roh = m_imZug;
     const qreal dpr = window()->effectiveDevicePixelRatio();
     //  Qt rastert Glyphen auf Bruchteile eines Pixels genau in der Szene; liegt die Ansicht waagrecht krumm (Breite der
     //  Faltleiste), sass jedes Bild sonst bis 0,5 px neben Qts Text. Senkrecht rundet Qt die Grundlinie ohnehin.
@@ -494,7 +521,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         const QPointF ecke((d0.x() - fx) / dpr, d0.y() / dpr);
 
         Teil& t = w->teile[tl];
-        bool neu = !t.knoten || t.selVon != von || t.selBis != bis || t.erste != erste || t.anzahl != anzahl
+        bool neu = !t.knoten || (t.roh && !roh) || t.selVon != von || t.selBis != bis || t.erste != erste || t.anzahl != anzahl
                    || !qFuzzyCompare(1 + t.x0, 1 + x0) || !qFuzzyCompare(1 + t.x1, 1 + x1)
                    || qAbs(t.rest.x() - rest.x()) > 1e-3 || qAbs(t.rest.y() - rest.y()) > 1e-3;
         if (!neu && pruefen)
@@ -510,7 +537,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->weg(t);
         QImage img(qMax(1, d1.x() - d0.x()), qMax(1, d1.y() - d0.y()), QImage::Format_ARGB32_Premultiplied);
         img.setDevicePixelRatio(dpr);
-        img.fill(m_grund);
+        img.fill(roh ? QColor(Qt::transparent) : m_grund);
         QList<QRectF> markiert;
         {
             QPainter p(&img);
@@ -518,10 +545,10 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         }
         //  Eine deckende Auswahl verdeckt wie bei Qt, was darunter liegt.
         QList<QRect> deckend;
-        if (m_selFarbe.alpha() == 255)
+        if (!roh && m_selFarbe.alpha() == 255)
             for (const QRectF& r : std::as_const(markiert))
                 deckend << QRectF(r.topLeft() * dpr, r.size() * dpr).toAlignedRect();
-        entmische(img, m_grund.rgb(), deckend);
+        if (!roh) entmische(img, m_grund.rgb(), deckend);
         auto* k = window()->createImageNode();
         k->setTexture(window()->createTextureFromImage(img));
         k->setOwnsTexture(true);
@@ -542,13 +569,16 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         t.x0 = x0;
         t.x1 = x1;
         t.rest = rest;
+        t.roh = roh;
         t.bytes = img.sizeInBytes();
         ++m_gebaut;
     }
     qint64 lebend = 0;
+    int rohe = 0;
     for (auto it = w->teile.begin(); it != w->teile.end();) {
         if (it->gesehen) {
             lebend += it->bytes;
+            rohe += it->roh;
             ++it;
             continue;
         }
@@ -556,6 +586,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         it = w->teile.erase(it);
     }
     m_lebend = lebend;
+    m_rohe = rohe;
 
     //  Qt zeichnet den Cursor in der Textfarbe.
     const bool cursor = m_eigenerCursor && m_cursorSichtbar && m_cursorAn && m_cursorRect.height() > 0;

@@ -41,6 +41,8 @@ Item {
     property int pdfPages: -1
     property string pdfPreviewPath: ""
     signal pdfFinished(bool ok, string target, string error)
+    //  Ein Klick aufs Aufgaben-Kaestchen hat die Datei geschrieben: dieses eine Zeichen.
+    signal sourceWritten(int line, int column, string text)
     function pdfCount(nativ, quer, alle) {
         root.pdfPages = -1
         view.countPdfPages(!nativ, quer)
@@ -58,6 +60,7 @@ Item {
         function onPdfPagesCounted(n) { root.pdfPages = n }
         function onPdfPreviewReady(pfad, n) { root.pdfPreviewPath = pfad; root.pdfPages = n }
         function onPdfExportFinished(ok, target, error) { root.pdfFinished(ok, target, error) }
+        function onSourceWritten(line, column, text) { root.sourceWritten(line, column, text) }
     }
     //  `line` = Quellzeile, die danach oben stehen soll; vor dem Laden gesetzt, weil die neue Fassung sofort kommen kann.
     function reload(line) {
@@ -103,7 +106,16 @@ Item {
     // Jede Breitenänderung legt die ganze TextEdit neu aus. Kostet das mehr als ein halbes Bild, zeichnet die Ansicht
     // beim Ziehen nur das Sichtbare je Bild neu umbrochen (`MarkdownViewport`), ausgelegt wird im Arbeitsfaden, sobald
     // die Breite ruht; geschätzt je Zeichen.
-    readonly property real _sollBreite: Math.max(40, Math.min(flick.width - 2 * root._pad, root._maxWidth))
+    readonly property real _breiteOhne: Math.max(40, Math.min(flick.width - 2 * root._pad, root._maxWidth))
+    //  Inhaltsverzeichnis rechts, nur wenn daneben noch eine volle Lesespalte bleibt; der Text rueckt dafuer nach links.
+    readonly property real _tocBreite: 220
+    //  Erst waechst die Lesespalte bei 48 Abstand auf volle Breite, danach erst der Abstand bis 96.
+    readonly property real _tocRaum: flick.width - 2 * root._pad - root._tocBreite
+    readonly property real _tocAbstand: Math.max(48, Math.min(96, root._tocRaum - root._maxWidth))
+    readonly property real _breiteMit: Math.min(root._tocRaum - root._tocAbstand, root._maxWidth)
+    readonly property bool _tocPlatz: root._breiteMit >= 700
+    readonly property bool _tocDa: view.hasToc && root._tocPlatz
+    readonly property real _sollBreite: root._tocDa ? root._breiteMit : root._breiteOhne
     property real _breiteJeZeichen: 0.0005
     readonly property bool _gross: root._breiteJeZeichen * doc.length > 8
     function _breiteSetzen() {
@@ -145,6 +157,7 @@ Item {
         source: root._breiteDa ? root.source : ""
         document: doc.textDocument
         targetWidth: root._sollBreite
+        tocTargetWidth: root._tocPlatz ? root._breiteMit : 0
         // Nach jedem neuen Dokument: bei derselben Datei die Stelle halten, bei einer anderen nach oben.
         //  `revision` meldet sich mit jedem Zustandswechsel, auch beim Start eines Neubaus; gezaehlt wird nur ein neues Dokument.
         property int _gesehen: 0
@@ -192,28 +205,6 @@ Item {
         //  Rollt mit und deckt das Fenster: der Software-Zeichner meldet dem Compositor dann ein Rechteck statt eines je
         //  Tabellenzelle; an bis zu 1250 Rechtecken je Bild wartete KWin bis zu 100 ms mit dem naechsten.
         Rectangle { width: flick.width; height: flick.contentHeight; color: Editor.background }
-
-        //  Hinter der Textflaeche: die Rahmen im Dokument sind durchsichtig und halten nur den Platz.
-        Rectangle {
-            id: karte
-            readonly property var box: { void view.umbruchStand; return view.frontMatterBox }
-            visible: karte.box.width !== undefined
-            x: sicht.x + (karte.visible ? karte.box.x : 0)
-            y: sicht.y + (karte.visible ? karte.box.y : 0)
-            width: karte.visible ? karte.box.width : 0
-            height: karte.visible ? karte.box.height : 0
-            radius: 8
-            color: Qt.tint(Editor.background, Qt.rgba(Editor.text.r, Editor.text.g, Editor.text.b, 0.035))
-            border.width: 1
-            border.color: root._termLine
-            Rectangle {
-                x: 12; y: 12
-                width: 3
-                height: karte.height - 24
-                radius: 1.5
-                color: root._edColor("link")
-            }
-        }
 
         Repeater {
             model: view.codeBoxes
@@ -266,7 +257,7 @@ Item {
         MarkdownViewport {
             id: sicht
             objectName: "markdownViewport"
-            x: Math.max(root._pad, (flick.width - width) / 2)
+            x: Math.max(root._pad, (flick.width - width - (root._tocDa ? root._tocAbstand + root._tocBreite : 0)) / 2)
             y: root._pad
             width: root._sollBreite
             height: doc.height
@@ -293,7 +284,8 @@ Item {
                 onLinkActivated: function (link) { root._openLink(link) }
 
                 HoverHandler {
-                    cursorShape: doc.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
+                    cursorShape: doc.hoveredLink.length > 0 || sicht.taskBoxAt(point.position)
+                                 ? Qt.PointingHandCursor : Qt.IBeamCursor
                 }
 
                 // Pfeile links/rechts bleiben beim Viewer (Dateiwechsel); alles Senkrechte rollt die Ansicht.
@@ -380,6 +372,23 @@ Item {
     }
 
     SmoothWheelArea { flickable: flick }
+
+    //  Ein Item fuer die ganze Spalte; ueber der Radflaeche, damit es selbst rollt, solange es laenger als sichtbar ist.
+    MarkdownToc {
+        objectName: "markdownToc"
+        visible: root._tocDa
+        markdownView: view
+        x: flick.x + sicht.x + sicht.width + root._tocAbstand
+        y: flick.y + root._pad
+        width: root._tocBreite
+        height: Math.max(0, flick.height - 2 * root._pad)
+        viewTop: flick.contentY - sicht.y
+        title: App.uiText(App.language, "MarkdownToc")
+        textColor: Editor.text
+        mutedColor: Editor.gutterText
+        lineColor: root._termLine
+        onActivated: function (position) { root._scrollTo(position) }
+    }
 
     BusyIndicator {
         anchors.centerIn: parent

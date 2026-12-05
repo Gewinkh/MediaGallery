@@ -230,11 +230,18 @@ int32_t SteppedLayout::schaetzen(const QTextBlock& b, int k) {
         }
         e.textBreite = float(x);
     }
+    return schaetzung()(e.textBreite);
+}
+
+SteppedLayout::Schaetzung SteppedLayout::schaetzung() const {
     const bool umbruch = !m_vorgabe.ohneBreite && m_vorgabe.option.wrapMode() != QTextOption::NoWrap
                          && m_vorgabe.option.wrapMode() != QTextOption::ManualWrap;
-    const qreal breite = std::max<qreal>(zeilenBreite() / 64.0, 1);
-    const qreal zeilen = umbruch ? std::max<qreal>(1, std::ceil(e.textBreite / breite)) : 1;
-    return int32_t(std::min<qreal>(zeilen * m_zeilenHoehe, 2147483647.0 / 4));
+    return {std::max<qreal>(zeilenBreite() / 64.0, 1), m_zeilenHoehe, umbruch};
+}
+
+int32_t SteppedLayout::Schaetzung::operator()(float textBreite) const {
+    const qreal zeilen = umbruch ? std::max<qreal>(1, std::ceil(textBreite / breite)) : 1;
+    return int32_t(std::min<qreal>(zeilen * zeilenHoehe, 2147483647.0 / 4));
 }
 
 QRectF SteppedLayout::schaetzRechteck(int k) const {
@@ -562,6 +569,7 @@ int SteppedLayout::vorgabeGeaendert(const Vorgabe& neu) {
             if (m_e[size_t(k)].art & Belegt) m_doc->findBlockByNumber(k).layout()->clearLayout();
     }
     std::vector<int32_t> h(size_t(n), 0);
+    const Schaetzung s = schaetzung();
     m_offen = m_ungeom = m_abgeben = 0;
     QTextBlock b = durchlaufen ? m_doc->begin() : QTextBlock();
     for (int k = 0; k < n; ++k) {
@@ -578,8 +586,8 @@ int SteppedLayout::vorgabeGeaendert(const Vorgabe& neu) {
             } else {
                 e.natur = 0;
                 if (k < bewahren) h[size_t(k)] = m_hoehen.hoehe(k);
-                else if (durchlaufen || e.textBreite >= 0) h[size_t(k)] = schaetzen(b, k);
-                else h[size_t(k)] = schaetzen(m_doc->findBlockByNumber(k), k);
+                else if (e.textBreite >= 0) h[size_t(k)] = s(e.textBreite);
+                else h[size_t(k)] = schaetzen(durchlaufen ? b : m_doc->findBlockByNumber(k), k);
             }
         } else {
             e.natur = 0;
@@ -611,6 +619,9 @@ void SteppedLayout::alleAuslegen(const std::atomic<bool>* abbruch) {
 }
 
 void SteppedLayout::documentChanged(int from, int oldLength, int length) {
+    //  Qt legt den Wurzelrahmen erst auf Anfrage an, sein eigenes Layout hier. Fehlt er, baut ihn der Render-Faden
+    //  (OpenGL) beim Zeichnen ohne Elternteil und stuerzt in `QTextFrame::begin`.
+    (void)m_doc->rootFrame();
     //  Faerbt der Highlighter waehrend `contentsChange` um, vereinigt Qt beide Bereiche: dann zaehlt der hier gemeldete.
     const bool vollMuster = from == 0 && oldLength == 0 && length == m_doc->characterCount();
     const bool inhalt = m_inhaltKommt || (!vollMuster && oldLength != length);
@@ -649,6 +660,7 @@ void SteppedLayout::documentChanged(int from, int oldLength, int length) {
     //  Blieb die Hoehe gleich, rueckt nichts darunter: wie Qt nur den geaenderten Bereich neu zeichnen lassen.
     const int bis = !vorgabeNeu && m_hoehen.gesamt() == gesamtVorher ? m_bereichBis : -1;
     abschliessen(anker, ankerY, std::max(erster, 0), true, bis);
+    if (!vollMuster) emit formatsChanged();
 }
 
 void SteppedLayout::abschliessen(int anker, int64_t ankerY, int erster, bool immerMelden, int bis) {

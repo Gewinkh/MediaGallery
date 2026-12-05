@@ -43,7 +43,7 @@ public:
     void setBackgroundColor(const QColor& c);
     bool active() const { return m_aktiv; }
 
-    //  Fuer Pruefstaende: gerasterte Bloecke seit dem Start und Bytes der lebenden Bilder.
+    //  Fuer Pruefstaende: gerasterte Bloecke seit dem Start, Bytes der lebenden Bilder, davon im Zug roh gerastert.
     Q_INVOKABLE QVariantMap stats() const;
 
 signals:
@@ -86,6 +86,7 @@ private:
     bool m_imZug = false;               // Breite aendert sich gerade: nur die Sicht rastern
     std::atomic<int> m_gebaut{0};
     std::atomic<qint64> m_lebend{0};
+    std::atomic<int> m_rohe{0};
 
     void pruefeAktiv();
     void nimmSichtfenster();

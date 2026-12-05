@@ -83,14 +83,17 @@ class MarkdownView : public QObject {
     Q_PROPERTY(bool truncated READ truncated NOTIFY stateChanged)
     //  Zaehlt jedes neu uebergebene Dokument - die Flaeche haelt daran ihren Scrollstand.
     Q_PROPERTY(int revision READ revision NOTIFY stateChanged)
-    //  In Koordinaten der TextEdit, neu je Layout; `frontMatterBox` ist leer ohne Frontmatter.
+    //  In Koordinaten der TextEdit, neu je Layout.
     Q_PROPERTY(QVariantList codeBlocks READ codeBlocks NOTIFY decorationsChanged)
-    Q_PROPERTY(QVariantMap frontMatterBox READ frontMatterBox NOTIFY decorationsChanged)
     Q_PROPERTY(QAbstractItemModel* codeBoxes READ codeBoxes CONSTANT)
     Q_PROPERTY(bool exporting READ exporting NOTIFY exportingChanged)
     //  Breite, fuer die das naechste Dokument ausgelegt wird, und die, fuer die das gezeigte ausgelegt ist (0 = keins).
     Q_PROPERTY(qreal targetWidth READ targetWidth WRITE setTargetWidth NOTIFY targetWidthChanged)
     Q_PROPERTY(qreal layoutWidth READ layoutWidth WRITE setLayoutWidth NOTIFY layoutWidthChanged)
+    //  Breite neben dem Inhaltsverzeichnis, 0 = kein Platz dafuer. Erst der Arbeitsfaden kennt die Ueberschriften und
+    //  waehlt damit zwischen beiden Breiten; so legt das Oeffnen nicht ein zweites Mal aus.
+    Q_PROPERTY(qreal tocTargetWidth READ tocTargetWidth WRITE setTocTargetWidth NOTIFY targetWidthChanged)
+    Q_PROPERTY(bool hasToc READ hasToc NOTIFY stateChanged)
     Q_PROPERTY(int umbruchStand READ umbruchStand NOTIFY umbruchChanged)
     //  Hoehe des alten Dokuments, solange beim Einhaengen getauscht wird: die Rolle kappt ihren Stand sonst am Platzhalter.
     Q_PROPERTY(qreal haltHoehe READ haltHoehe NOTIFY haltHoeheChanged)
@@ -111,9 +114,10 @@ public:
     bool truncated() const { return m_truncated; }
     int  revision() const { return m_revision; }
     QVariantList codeBlocks() const;
-    QVariantMap frontMatterBox() const;
     QAbstractItemModel* codeBoxes() { return &m_boxes; }
     const QList<md::TableGrid>& tableGrids() const { return m_grids; }
+    //  Zitatbalken in Dokumentlage, nach Oberkante aufsteigend.
+    const QList<md::QuoteBar>& quoteBars() const { return m_balken; }
     const md::RenderedDocument* shownDocument() const;
     QColor tableLineColor() const;
 
@@ -122,6 +126,9 @@ public:
     qreal targetWidth() const { return m_targetWidth; }
     void setTargetWidth(qreal w);
     qreal layoutWidth() const { return m_layoutWidth; }
+    qreal tocTargetWidth() const { return m_tocTargetWidth; }
+    void setTocTargetWidth(qreal w);
+    bool hasToc() const { return m_ready && m_ownDoc && md::hatVerzeichnis(*m_ownDoc); }
     //  Legt im GUI-Faden neu aus; fuer kleine Dokumente. Grosse gehen ueber `relayout`.
     void setLayoutWidth(qreal w);
     //  Baut im Arbeitsfaden neu fuer `targetWidth`; bis dahin zeigt `MarkdownViewport` die Vorschau.
@@ -131,6 +138,14 @@ public:
     const UmbruchVorschau* umbruch() const { return m_umbruch.stufen.isEmpty() ? nullptr : &m_umbruch; }
     void setUmbruch(UmbruchVorschau u);
     Q_INVOKABLE void toggleDetails(int id);
+    //  Kaestchen einer Aufgabe `- [ ]`/`- [x]` umschalten: das Dokument an diesem Block, ein Zeichen im Rohtext und ein
+    //  Byte der Datei, ohne Neuaufbau. Falsch, wenn der Block keine Aufgabe ist oder die Quellzeile nicht passt.
+    bool toggleTask(const QTextBlock& block);
+    //  Ob die Aufgabe gerade abgehakt gezeigt wird: Marker des Blocks, umgekehrt nach einem Klick. Der Klick merkt sich
+    //  das im userState statt im Format - eine Formataenderung legte Qt neu aus (2,7 ms je Klick).
+    static bool taskDone(const QTextBlock& b) {
+        return (b.blockFormat().marker() == QTextBlockFormat::MarkerType::Checked) != (b.userState() == 1);
+    }
     //  { kind: details|anchor|file|url|none, id, position, path, url }; relativ gilt ab dem Ordner der Datei.
     Q_INVOKABLE QVariantMap resolveLink(const QString& href) const;
     Q_INVOKABLE bool copyCode(int index) const;
@@ -163,6 +178,11 @@ signals:
     void pdfPagesCounted(int pages);
     void pdfPreviewReady(const QString& path, int pages);
     void pdfExportFinished(bool ok, const QString& target, const QString& error);
+    //  Nur dieser Block ist neu zu zeichnen (Kaestchen umgeschaltet).
+    void blockChanged(int blockNumber);
+    //  Ein Haken hat die Datei geschrieben: Quellzeile, Spalte und das neue Zeichen, damit ein offener Rohtext nur dieses
+    //  eine Zeichen tauscht.
+    void sourceWritten(int line, int column, const QString& text);
 
 private:
     QString m_source;
@@ -173,11 +193,13 @@ private:
     QPointer<QTextDocument> m_platzhalter;
     qreal m_targetWidth = 0;
     qreal m_layoutWidth = 0;
+    qreal m_tocTargetWidth = 0;
     UmbruchVorschau m_umbruch;
     int m_umbruchStand = 0;
     qreal m_haltHoehe = 0;
     MarkdownCodeBoxes m_boxes;
     QList<md::TableGrid> m_grids;
+    QList<md::QuoteBar> m_balken;
     bool m_busy = false;
     bool m_ready = false;
     bool m_failed = false;
@@ -194,6 +216,7 @@ private:
     //  Eigener Faden: ein langer Export soll das Neuaufbauen der Ansicht nicht aufhalten.
     QThreadPool m_pdfPool;
     std::shared_ptr<std::atomic<bool>> m_pdfAbort = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> m_zaehlStopp, m_vorschauStopp;   // je die juengste Zaehlung bzw. Vorschau
     bool m_exporting = false;
     int  m_countGeneration = 0;
 
@@ -212,7 +235,7 @@ private:
     int anchorPosition(const QString& name) const;
 };
 
-// Die Tabellenlinien der Ansicht in EINEM Knoten, nur nahe dem Sichtfenster. Liegt deckungsgleich auf der TextEdit.
+// Tabellenlinien und Zitatbalken der Ansicht unter EINEM Knoten, nur nahe dem Sichtfenster. Liegt deckungsgleich auf der TextEdit.
 class MarkdownGrid : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(mg::editor::MarkdownView* markdownView READ view WRITE setView NOTIFY viewChanged)
@@ -231,6 +254,8 @@ public:
     qreal viewHeight() const { return m_height; }
     void  setViewHeight(qreal v);
     int lineCount() const { return int(m_lines.size()); }
+    int barCount() const { return int(m_balken.size()); }
+    int headCount() const { return int(m_kopf.size()); }
 
 signals:
     void viewChanged();
@@ -250,7 +275,10 @@ private:
     qreal m_von = 0;
     qreal m_bis = -1;
     QList<QRectF> m_lines;
-    QColor m_color;
+    QList<QRectF> m_kopf;
+    QColor m_color, m_kopfFarbe;
+    QList<QPair<QRectF, bool>> m_balken;   // Rechteck, Hinweiskasten
+    QColor m_quoteColor, m_accent;
 
     void rebuild(bool erzwungen);
 };
@@ -287,6 +315,8 @@ public:
     //  Fuer Pruefungen: Zeichen am oberen Rand und ob gerade die Vorschau zeichnet, mit welcher Breite.
     Q_INVOKABLE bool vorschauAktiv() const { return !m_abschnitte.empty(); }
     Q_INVOKABLE qreal vorschauBreite() const { return m_gezeichnetDw; }
+    //  Liegt ein Aufgaben-Kaestchen unter `p` (Ansichtslage)? Fuer den Zeiger.
+    Q_INVOKABLE bool taskBoxAt(QPointF p) const { return kaestchenBei(p).isValid(); }
 
 signals:
     void viewChanged();
@@ -362,6 +392,9 @@ private:
     //  Zug nach einfachem Druck: nur dann waehlt die Ansicht die Stelle selbst; Wort- und Absatzzug bleiben bei Qt.
     bool m_zug = false;
     QElapsedTimer m_doppel;
+    QList<int> m_neu;             // Bloecke, deren gebauter Teil nicht mehr taugt; leer bis zum ersten Haken
+
+    QTextBlock kaestchenBei(QPointF p) const;
 
     int naechsteStelle(QPointF p) const;
     void follow(bool erzwungen);

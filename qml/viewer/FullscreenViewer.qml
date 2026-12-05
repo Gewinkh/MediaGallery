@@ -112,6 +112,9 @@ FocusScope {
     //  Hat der Rohtext seit dem letzten Umschalten geschrieben? `dirty` allein reicht nicht: das Auto-Speichern
     //  setzt es zurueck, und die andere Flaeche zeigte dann den alten Stand.
     property bool _rohtextGeaendert: false
+    //  Ein Haken in der gerenderten Markdown-Ansicht, den der verdeckte Rohtext nicht selbst nachtragen konnte: er liest
+    //  beim Zeigen neu.
+    property bool _gerendertGeschrieben: false
     //  An der Eigenschaft selbst, nicht in den Knopf-Handlern: `_datevTable`
     //  wird auch aus dem Menue und aus Pruefstaenden gesetzt.
     //  Tabelle und Rohtext bearbeiten dieselbe Datei. Beim Umschalten schreibt
@@ -127,7 +130,8 @@ FocusScope {
             if (root._isTable && surface.item && surface.item.uebernehme) surface.item.uebernehme()
             const geschrieben = root._isTable && tabelle !== null && tabelle.modified === true
             if (geschrieben) tabelle.flush()
-            if (geschrieben && rohtext.item) rohtext.item.reloadFromDisk()
+            if ((geschrieben || root._gerendertGeschrieben) && rohtext.item) rohtext.item.reloadFromDisk()
+            root._gerendertGeschrieben = false
             root._rohtextGesehen = true
             if (zeile >= 0 && rohtext.item) Qt.callLater(rohtext.item.showSourceLine, zeile)
         } else if (rohtext.item) {
@@ -225,6 +229,7 @@ FocusScope {
         //  wenn jemand hinschaut.
         root._rohtextGesehen = false
         root._rohtextGeaendert = false
+        root._gerendertGeschrieben = false
 
         //  Vor dem Aufbau der Flaeche, nicht darin: die Meldungen entstehen
         //  schon beim Einlesen der Quelle.
@@ -468,6 +473,9 @@ FocusScope {
             if (galleryModel.rowForPath(p) >= 0) root.loadPath(p)
             else Viewer.openExternally(p)
         }
+        function onSourceWritten(line, column, text) {
+            if (rohtext.item && !rohtext.item.setzeZeichen(line, column, text)) root._gerendertGeschrieben = true
+        }
         function onPlaybackFinished() { root._playNext() }
         function onRepeatClicked() { root.autoRepeat = (root.autoRepeat + 1) % 3 }
     }
@@ -602,9 +610,9 @@ FocusScope {
                     anchors.verticalCenter: parent.verticalCenter
                 }
 
-                //  Feste Reihenfolge: erst die DATEI, dann die Uebersichtsspalte,
-                //  ganz rechts der UMSCHALTER der Ansicht - er bleibt so in Quelle
-                //  und Vorschau am selben Platz.
+                //  Feste Reihenfolge: erst die DATEI, dann der Tabellen-Umschalter,
+                //  die Uebersichtsspalte, ganz rechts der Vorschau-UMSCHALTER - er
+                //  bleibt so in Quelle und Vorschau am selben Platz.
                 ChromeBtn {
                     id: diceBtn
                     anchors.verticalCenter: parent.verticalCenter
@@ -626,6 +634,19 @@ FocusScope {
                     onActivated: if (root._textCtl) root._textCtl.toggleRaw()
                 }
 
+                ChromeBtn {
+                    id: datevBtn
+                    visible: root._isDatev || root._isTable
+                    anchors.verticalCenter: parent.verticalCenter
+                    kind: "table"
+                    active: root._datevTable
+                    tip: root._datevTable ? App.uiText(App.language, "DatevShowSource")
+                                          : App.uiText(App.language, "DatevShowTable")
+                    //  KEIN `releaseCurrent()`: hier wird nichts ersetzt, beide
+                    //  Flaechen bleiben stehen. Ein Release loeschte den Text und
+                    //  mit ihm die Undo-Historie.
+                    onActivated: root._datevTable = !root._datevTable
+                }
                 ChromeBtn {
                     id: mapBtn
                     objectName: "textMapBtn"
@@ -658,19 +679,6 @@ FocusScope {
                     active: root._datevTable
                     tip: root._datevTable ? App.uiText(App.language, "ViewerShowSource")
                                           : App.uiText(App.language, "ViewerShowPreview")
-                    onActivated: root._datevTable = !root._datevTable
-                }
-                ChromeBtn {
-                    id: datevBtn
-                    visible: root._isDatev || root._isTable
-                    anchors.verticalCenter: parent.verticalCenter
-                    kind: "table"
-                    active: root._datevTable
-                    tip: root._datevTable ? App.uiText(App.language, "DatevShowSource")
-                                          : App.uiText(App.language, "DatevShowTable")
-                    //  KEIN `releaseCurrent()`: hier wird nichts ersetzt, beide
-                    //  Flaechen bleiben stehen. Ein Release loeschte den Text und
-                    //  mit ihm die Undo-Historie.
                     onActivated: root._datevTable = !root._datevTable
                 }
                 ChromeBtn {

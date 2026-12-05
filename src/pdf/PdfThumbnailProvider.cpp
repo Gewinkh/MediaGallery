@@ -60,6 +60,12 @@ int readPageCount(const QString& ablage) {
     return n;
 }
 
+//  Derselbe Pfad mit neuem Inhalt (ein PDF-Export ueberschreibt sein Ziel) darf keine alten Vorschauen zeigen.
+QString dateiStand(const QString& pfad) {
+    const QFileInfo fi(pfad);
+    return QString::number(fi.size()) + QLatin1Char('|') + QString::number(fi.lastModified().toMSecsSinceEpoch());
+}
+
 void pruneDiskCache(const QString& behalten) {
     QDir root(diskCacheRoot());
     QFileInfoList ordner = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -457,7 +463,7 @@ void PdfThumbnailProvider::requestLargePreview(const QString& pathOrUrl,
     const int px = qBound(64, maxPx, 4096);
 
     const QString key = path + QLatin1Char('\n') + QString::number(page)
-                      + QLatin1Char('\n') + QString::number(px);
+                      + QLatin1Char('\n') + QString::number(px) + QLatin1Char('\n') + dateiStand(path);
     if (m_store->previewKey() == key) {
         emit largePreviewReady(path, page);       // Slot-Treffer: sofort melden
         return;
@@ -514,6 +520,7 @@ void PdfThumbnailProvider::forgetDocument(int docId) {
     m_flags.remove(docId);
     m_focus.remove(docId);
     m_tint.remove(docId);
+    m_stand.remove(docId);
     m_pathToId.remove(m_idToPath.take(docId));
     m_lruOrder.removeAll(docId);
 }
@@ -554,11 +561,17 @@ int PdfThumbnailProvider::startDocument(const QString& pathOrUrl, int startPage,
     const QString key = mg::toLocalPath(pathOrUrl);
     if (key.isEmpty()) return 0;
 
+    const QString stand = dateiStand(key);
     int docId = m_pathToId.value(key, 0);
+    if (docId != 0 && m_stand.value(docId) != stand) {
+        forgetDocument(docId);
+        docId = 0;
+    }
     if (docId == 0) {
         docId = m_nextId++;
         m_pathToId.insert(key, docId);
         m_idToPath.insert(docId, key);
+        m_stand.insert(docId, stand);
     }
     touchLru(docId);
     //  Auch beim Wiedersehen gilt die zuletzt genannte Seite.

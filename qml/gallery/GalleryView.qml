@@ -237,8 +237,8 @@ Rectangle {
     readonly property int tileH: root.listMode ? App.listRowHeight : App.tileHeight
     readonly property int cellW: tileW + spacing
 
-    // Der Software-Rasterer filtert jede Vorschau bilinear, das ist die halbe Bildzeit beim Rollen; in Bewegung sieht
-    // man das ungefilterte Bild nicht, und nach der Ruhe zeichnet ein Bild alles wieder weich.
+    // Der Software-Rasterer filtert jede Vorschau bilinear, das ist die halbe Bildzeit beim Rollen und beim Ziehen am
+    // Teiler (Skalierung != 1); in Bewegung sieht man das ungefilterte Bild nicht, nach der Ruhe wird alles wieder weich.
     readonly property bool _roughThumbs: GraphicsInfo.api === GraphicsInfo.Software && scrollQuiet.running
     Timer { id: scrollQuiet; interval: 150 }
     readonly property int cellH: tileH + spacing
@@ -267,6 +267,7 @@ Rectangle {
         rowModel.keepInPlace(-1)
     }
     onWidthChanged: {
+        if (GraphicsInfo.api === GraphicsInfo.Software) scrollQuiet.restart()
         if (!breiteRuhe.running) { root._breiteUebergeben(); breiteRuhe.start() }
         _reportTileLimit()
     }

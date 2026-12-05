@@ -13,7 +13,10 @@
 #include <QPdfWriter>
 #include <QSaveFile>
 #include <QTextDocument>
+#include <QTextCursor>
 #include <QTextFrame>
+#include <QTextLayout>
+#include <QTextList>
 #include <memory>
 
 namespace mg::editor::md {
@@ -30,7 +33,6 @@ QColor tint(const QColor& base, const QColor& t, qreal a) {
 }
 
 struct Deko {
-    enum Art { Code, Meta } art;
     QRectF rect;
     qreal header = 0;
     QString language;
@@ -38,8 +40,7 @@ struct Deko {
 
 QList<Deko> dekorationen(const RenderedDocument& doc) {
     QList<Deko> out;
-    if (doc.metaFrame) out.append({Deko::Meta, doc.documentLayout()->frameBoundingRect(doc.metaFrame), 0, {}});
-    for (const CodeBox& k : doc.codeBoxes) out.append({Deko::Code, codeBoxRect(doc, k), kCodeHeader, k.language});
+    for (const CodeBox& k : doc.codeBoxes) out.append({codeBoxRect(doc, k), kCodeHeader, k.language});
     return out;
 }
 
@@ -51,17 +52,6 @@ void maleDeko(QPainter& p, const Deko& d, const RenderStyle& st, bool druck) {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
     const QRectF r = d.rect.adjusted(0.5, 0.5, -0.5, -0.5);
-    if (d.art == Deko::Meta) {
-        p.setPen(QPen(druck ? QColor(170, 170, 170) : linie, 1));
-        p.setBrush(druck ? QBrush(Qt::NoBrush) : QBrush(tint(pal.background, pal.text, 0.035)));
-        p.drawRoundedRect(r, 8, 8);
-        p.setPen(Qt::NoPen);
-        p.setBrush(druck ? QColor(130, 130, 130) : pal.colorFor(Tok::Link));
-        p.drawRoundedRect(QRectF(d.rect.x() + 12, d.rect.y() + 12, 3, d.rect.height() - 24), 1.5, 1.5);
-        p.restore();
-        return;
-    }
-
     const bool hell = pal.background.lightnessF() > 0.5;
     const QColor grund = hell ? pal.background.darker(105) : pal.background.darker(150);
     const QColor kopf = tint(grund, pal.text, 0.07);
@@ -145,6 +135,23 @@ int writePdf(const Document& doc, RenderStyle style, const PdfOptions& opt, cons
     std::unique_ptr<RenderedDocument> td(buildDocument(doc, style, abort));
     if (!td || abgebrochen()) return fehler(QStringLiteral("Abgebrochen."));
     td->setDocumentMargin(0);
+    //  Aufgaben-Kaestchen wie in der Ansicht: Qts eigenes nimmt die Farbe des Blockzeichens und wird so unsichtbar,
+    //  das gemeinsame kommt nach dem Text. Vor dem Auslegen, sonst legte die Formataenderung neu aus.
+    struct Aufgabe {
+        QTextBlock block;
+        QColor rand;
+        bool erledigt;
+    };
+    QList<Aufgabe> aufgaben;
+    for (QTextBlock b = td->begin(); b.isValid(); b = b.next()) {
+        const auto marke = b.blockFormat().marker();
+        if (marke == QTextBlockFormat::MarkerType::NoMarker || !b.textList()) continue;
+        QTextCharFormat cf = b.charFormat();
+        aufgaben.append({b, cf.hasProperty(QTextFormat::ForegroundBrush) ? cf.foreground().color() : td->text,
+                         marke == QTextBlockFormat::MarkerType::Checked});
+        cf.setForeground(Qt::transparent);
+        QTextCursor(b).setBlockCharFormat(cf);
+    }
     td->documentLayout()->setPaintDevice(&writer);
     //  Qt umbricht selbst und schiebt Zeilen, Tabellenzeilen und Bilder, die nicht mehr passen, auf die naechste Seite.
     td->setPageSize(QSizeF(breite, hoehe));
@@ -178,6 +185,12 @@ int writePdf(const Document& doc, RenderStyle style, const PdfOptions& opt, cons
         ctx.clip = band;
         ctx.palette.setColor(QPalette::Text, tinte);
         td->documentLayout()->draw(&p, ctx);
+        for (const Aufgabe& a : std::as_const(aufgaben)) {
+            const QTextLayout* tl = a.block.layout();
+            if (!tl || tl->lineCount() == 0) continue;
+            const QRectF r = kaestchenLage(a.block, tl, td->documentLayout()->blockBoundingRect(a.block).topLeft());
+            if (r.intersects(band)) maleKaestchen(p, r, a.erledigt, a.rand, td->accent, td->background);
+        }
         p.restore();
 
         p.setFont(fussSchrift);

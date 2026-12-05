@@ -25,6 +25,10 @@
 #include <QRawFont>
 #include <QMetaMethod>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QtMath>
+#include <cmath>
+#include <cstring>
 #include <limits>
 #include <QStyleHints>
 #include <QSGImageNode>
@@ -64,10 +68,11 @@ struct Result {
 class RenderTask : public QRunnable {
 public:
     RenderTask(QObject* owner, QString path, QString text, bool readFile, md::RenderStyle style, md::LayoutVorgabe vorgabe,
-               std::shared_ptr<std::atomic<bool>> abort, std::function<void(std::shared_ptr<Result>)> back)
+               qreal tocBreite, std::shared_ptr<std::atomic<bool>> abort,
+               std::function<void(std::shared_ptr<Result>)> back)
         : m_owner(owner), m_target(owner->thread()), m_path(std::move(path)), m_text(std::move(text)),
-          m_readFile(readFile), m_style(std::move(style)), m_vorgabe(vorgabe), m_abort(std::move(abort)),
-          m_back(std::move(back)) {
+          m_readFile(readFile), m_style(std::move(style)), m_vorgabe(vorgabe), m_tocBreite(tocBreite),
+          m_abort(std::move(abort)), m_back(std::move(back)) {
         setAutoDelete(true);
     }
 
@@ -90,6 +95,7 @@ public:
             const md::Document doc = md::parse(r->text);
             if (m_abort->load()) return;
             md::RenderedDocument* d = md::buildDocument(doc, m_style, m_abort.get());
+            if (m_tocBreite > 0 && md::hatVerzeichnis(*d)) m_vorgabe.width = m_tocBreite;
             md::layoutDocument(*d, m_vorgabe, m_abort.get());
             if (m_abort->load()) {
                 delete d;
@@ -110,8 +116,95 @@ private:
     bool m_readFile;
     md::RenderStyle m_style;
     md::LayoutVorgabe m_vorgabe;
+    qreal m_tocBreite;
     std::shared_ptr<std::atomic<bool>> m_abort;
     std::function<void(std::shared_ptr<Result>)> m_back;
+};
+
+bool leer(QChar c) { return c == u' ' || c == u'\t'; }
+
+// Stelle des Zustandszeichens in `[ ]`/`[x]` einer Listenzeile (auch in Zitaten und `- - [ ]`), sonst -1. Alles davor
+// ist ASCII: dieselbe Stelle gilt im Rohtext und in den Bytes der Datei.
+qsizetype aufgabenStelle(QStringView z) {
+    const qsizetype n = z.size();
+    qsizetype i = 0;
+    while (i < n && leer(z[i])) ++i;
+    while (i < n && z[i] == u'>') {
+        ++i;
+        while (i < n && leer(z[i])) ++i;
+    }
+    bool marke = false;
+    for (;;) {
+        qsizetype j = i;
+        if (j < n && (z[j] == u'-' || z[j] == u'*' || z[j] == u'+')) {
+            ++j;
+        } else {
+            while (j < n && j - i < 9 && z[j] >= u'0' && z[j] <= u'9') ++j;
+            if (j == i || j >= n || (z[j] != u'.' && z[j] != u')')) break;
+            ++j;
+        }
+        if (j >= n || !leer(z[j])) break;
+        i = j;
+        while (i < n && leer(z[i])) ++i;
+        marke = true;
+    }
+    if (!marke || i + 2 >= n || z[i] != u'[' || z[i + 2] != u']') return -1;
+    const QChar c = z[i + 1];
+    if (c != u' ' && c != u'x' && c != u'X') return -1;
+    return i + 3 == n || leer(z[i + 3]) ? i + 1 : -1;
+}
+
+// Schreibt das eine Zeichen an seiner Stelle in die Datei, statt sie neu zu schreiben: kein Umbenennen (die Galerie
+// liest den Ordner nicht neu), Kodierung und Zeilenenden bleiben. Nur wenn die Zeile dort noch `soll` lautet.
+class AufgabeSchreiben : public QRunnable {
+public:
+    AufgabeSchreiben(QObject* owner, QString path, int zeile, QString soll, qsizetype stelle, char neu,
+                     std::function<void(bool)> back)
+        : m_owner(owner), m_path(std::move(path)), m_zeile(zeile), m_soll(std::move(soll)), m_stelle(stelle),
+          m_zeichen(neu), m_back(std::move(back)) {
+        setAutoDelete(true);
+    }
+
+    void run() override {
+        const bool ok = schreibe();
+        auto back = m_back;
+        QMetaObject::invokeMethod(m_owner, [back, ok] { back(ok); }, Qt::QueuedConnection);
+    }
+
+private:
+    bool schreibe() const {
+        QFile f(m_path);
+        if (!f.open(QIODevice::ReadWrite)) return false;
+        qint64 anfang = 0;
+        int zeile = 0;
+        QByteArray puffer(64 * 1024, Qt::Uninitialized);
+        while (zeile < m_zeile) {
+            const qint64 n = f.read(puffer.data(), puffer.size());
+            if (n <= 0) return false;
+            const char* p = puffer.constData();
+            const char* e = p + n;
+            while (zeile < m_zeile && (p = static_cast<const char*>(std::memchr(p, '\n', e - p)))) {
+                ++p;
+                ++zeile;
+            }
+            anfang = zeile == m_zeile ? f.pos() - (e - p) : f.pos();
+        }
+        if (!f.seek(anfang)) return false;
+        QByteArray z = f.readLine(kMaxBytes);
+        while (z.endsWith('\n') || z.endsWith('\r')) z.chop(1);
+        const qsizetype bom = m_zeile == 0 && z.startsWith("\xEF\xBB\xBF") ? 3 : 0;
+        const qsizetype k = bom + m_stelle;
+        if (k >= z.size() || z[k] != m_soll[m_stelle].toLatin1() || mg::decodeUnknownText(z) != m_soll) return false;
+        return f.seek(anfang + k) && f.write(&m_zeichen, 1) == 1 && f.flush();
+    }
+
+    QObject* m_owner;
+    QString m_path;
+    int m_zeile;
+    QString m_soll;
+    qsizetype m_stelle;
+    char m_zeichen;
+    std::function<void(bool)> m_back;
 };
 
 }  // namespace
@@ -225,6 +318,7 @@ MarkdownView::MarkdownView(QObject* parent) : QObject(parent) {
     m_pdfPool.setMaxThreadCount(1);
     m_pdfPool.setExpiryTimeout(0);
     connect(&AppSettings::instance(), &AppSettings::languageChanged, this, [this] { start(false); });
+    connect(&AppSettings::instance(), &AppSettings::markdownTablesChanged, this, [this] { start(false); });
     if (EditorController* c = activeController())
         connect(c, &EditorController::paletteChanged, this, [this] { start(false); });
 }
@@ -232,6 +326,8 @@ MarkdownView::MarkdownView(QObject* parent) : QObject(parent) {
 MarkdownView::~MarkdownView() {
     if (m_abort) m_abort->store(true);
     m_pdfAbort->store(true);
+    for (const auto& stopp : {m_zaehlStopp, m_vorschauStopp})
+        if (stopp) stopp->store(true);
     m_pool.waitForDone();
     m_pdfPool.waitForDone();
 }
@@ -254,7 +350,7 @@ void MarkdownView::setSource(const QString& pathOrUrl) {
         if (m_ownDoc) {
             m_ownDoc->codeBoxes.clear();
             m_ownDoc->tables.clear();
-            m_ownDoc->metaFrame = nullptr;
+            m_ownDoc->headings.clear();
             m_ownDoc->clear();
         }
         ++m_vorschauGen;
@@ -286,6 +382,12 @@ void MarkdownView::setTargetWidth(qreal w) {
     emit targetWidthChanged();
 }
 
+void MarkdownView::setTocTargetWidth(qreal w) {
+    if (w == m_tocTargetWidth) return;
+    m_tocTargetWidth = w;
+    emit targetWidthChanged();
+}
+
 void MarkdownView::setLayoutWidth(qreal w) {
     if (w == m_layoutWidth) return;
     m_layoutWidth = w;
@@ -307,6 +409,51 @@ void MarkdownView::setUmbruch(UmbruchVorschau u) {
 void MarkdownView::toggleDetails(int id) {
     if (!m_flipped.remove(id)) m_flipped.insert(id);
     start(false);
+}
+
+bool MarkdownView::toggleTask(const QTextBlock& block) {
+    md::RenderedDocument* d = m_ownDoc;
+    if (!d || !m_ready || !m_textValid || block.document() != d || !block.textList()) return false;
+    if (block.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker) return false;
+    const bool erledigt = taskDone(block);
+    //  `- - [ ]`: der aeussere Punkt traegt dieselbe Zeile ein. Dass dort ein Kaestchen im selben Zustand steht, prueft
+    //  der Rohtext unten.
+    const int zeile = md::sourceLineAt(*d, block.position());
+    if (zeile < 0) return false;
+    qsizetype anfang = 0;
+    for (int k = 0; k < zeile; ++k) {
+        anfang = m_text.indexOf(u'\n', anfang);
+        if (anfang < 0) return false;
+        ++anfang;
+    }
+    qsizetype ende = m_text.indexOf(u'\n', anfang);
+    if (ende < 0) ende = m_text.size();
+    if (ende > anfang && m_text[ende - 1] == u'\r') --ende;
+    const QString soll = m_text.mid(anfang, ende - anfang);
+    const qsizetype stelle = aufgabenStelle(soll);
+    if (stelle < 0 || (soll[stelle] != u' ') != erledigt) return false;
+    const char neu = erledigt ? ' ' : 'x';
+    m_text[anfang + stelle] = QLatin1Char(neu);
+    QPointer<MarkdownView> self(this);
+    m_pool.start(new AufgabeSchreiben(this, m_source, zeile, soll, stelle, neu, [self, zeile, stelle, neu](bool ok) {
+        if (!self) return;
+        if (ok) {
+            emit self->sourceWritten(zeile, int(stelle), QString(QLatin1Char(neu)));
+            return;
+        }
+        //  Schreibgeschuetzt oder von aussen geaendert: die Ansicht zeigt wieder, was in der Datei steht.
+        qWarning("[md] Aufgabe nicht geschrieben: %s", qPrintable(self->m_source));
+        self->start(true);
+    }));
+    //  Laeuft schon ein Neuaufbau, stammt er aus dem alten Text.
+    if (m_busy) {
+        start(false);
+        return true;
+    }
+    QTextBlock b = block;
+    b.setUserState(b.userState() == 1 ? -1 : 1);
+    emit blockChanged(block.blockNumber());
+    return true;
 }
 
 void MarkdownView::start(bool readFile) {
@@ -336,7 +483,8 @@ void MarkdownView::start(bool readFile) {
     vorgabe.option = m_quickDoc->textDocument()->defaultTextOption();
     vorgabe.ohneRichtung = QGuiApplication::inputMethod()->inputDirection();
     if (kLog) qInfo("[md] start lesen=%d gen=%d breite=%.0f %s", int(readFile), m_generation, vorgabe.width, qPrintable(m_source));
-    m_pool.start(new RenderTask(this, m_source, readFile ? QString() : m_text, readFile, std::move(st), vorgabe, m_abort,
+    m_pool.start(new RenderTask(this, m_source, readFile ? QString() : m_text, readFile, std::move(st), vorgabe,
+                                m_tocTargetWidth, m_abort,
                                 [self, gen, readFile](std::shared_ptr<Result> r) {
                                     self->adopt(std::exchange(r->doc, nullptr), gen, r->text, readFile, r->ok,
                                                 r->truncated);
@@ -358,6 +506,7 @@ md::RenderStyle MarkdownView::styleFor(const QString& source, const QSet<int>& f
     st.palette = activeController() ? activeController()->palette() : paletteForProfile(EditorProfile::Nightfall);
     st.baseDir = QFileInfo(source).absolutePath();
     st.flipped = flipped;
+    st.fullTables = AppSettings::instance().markdownTablesFull();
     st.showLabel = Strings::get(StringKey::MarkdownDetailsShow);
     st.hideLabel = Strings::get(StringKey::MarkdownDetailsHide);
     return st;
@@ -411,9 +560,17 @@ void MarkdownView::runPdf(PdfArt art, const QString& target, const md::PdfOption
     auto* t = new PdfTask;
     t->setAutoDelete(true);
     QPointer<MarkdownView> self(this);
-    t->work = [self, art, text = m_text, st = renderStyle(), opt, target, generation, abort = m_pdfAbort] {
+    //  Eine neuere Zaehlung oder Vorschau macht die laufende wertlos; im einen Faden wartete der Export sonst dahinter.
+    std::shared_ptr<std::atomic<bool>> stopp = m_pdfAbort;
+    if (art != PdfArt::Schreiben) {
+        auto& juengste = art == PdfArt::Zaehlen ? m_zaehlStopp : m_vorschauStopp;
+        if (juengste) juengste->store(true);
+        juengste = std::make_shared<std::atomic<bool>>(false);
+        stopp = juengste;
+    }
+    t->work = [self, art, text = m_text, st = renderStyle(), opt, target, generation, abort = m_pdfAbort, stopp] {
         QString err;
-        const int seiten = md::writePdf(md::parse(text), st, opt, target, &err, abort.get());
+        const int seiten = md::writePdf(md::parse(text), st, opt, target, &err, stopp.get());
         if (abort->load()) return;
         QMetaObject::invokeMethod(self, [self, art, seiten, err, target, generation] {
             if (!self) return;
@@ -527,6 +684,15 @@ void MarkdownView::updateBoxes(bool neu) {
         m_grids.reserve(m_ownDoc->tables.size());
         for (QTextTable* t : m_ownDoc->tables) m_grids.append(md::tableGrid(*m_ownDoc, t));
     }
+    m_balken.clear();
+    if (m_ownDoc && m_ready) {
+        const QAbstractTextDocumentLayout* lay = m_ownDoc->documentLayout();
+        m_balken.reserve(m_ownDoc->quotes.size());
+        for (const md::QuoteFrame& q : m_ownDoc->quotes) {
+            const QRectF r = lay->frameBoundingRect(q.frame);
+            m_balken.append({r.left(), r.top(), r.bottom(), q.callout});
+        }
+    }
 }
 
 void MarkdownView::kaestenAbbilden(bool neu) {
@@ -570,16 +736,18 @@ void MarkdownGrid::setViewHeight(qreal v) {
 //  Ein Fenster Vorlauf nach oben und unten: beim Rollen entsteht der Knoten nur alle paar Bildschirme neu.
 void MarkdownGrid::rebuild(bool erzwungen) {
     if (!erzwungen && m_top >= m_von && m_top + m_height <= m_bis) return;
-    const bool hatte = !m_lines.isEmpty();
+    const bool hatte = !m_lines.isEmpty() || !m_kopf.isEmpty() || !m_balken.isEmpty();
     m_von = m_top - m_height;
     m_bis = m_top + 2 * m_height;
     m_lines.clear();
+    m_kopf.clear();
+    m_balken.clear();
     if (m_view) {
         //  In der Vorschau jede Zeilenlinie einzeln abgebildet; fliessen die Spalten mit, kommen sie aus der Vorschau.
         const UmbruchVorschau* u = m_view->umbruch();
         const QList<md::TableGrid>& gitter = m_view->tableGrids();
         if (!u) {
-            md::gridLines(gitter, m_von, m_bis, m_lines);
+            md::gridLines(gitter, m_von, m_bis, m_lines, &m_kopf);
         } else {
             const qreal von = u->zurueck(m_von), bis = u->zurueck(m_bis);
             QList<md::TableGrid> neu;
@@ -588,16 +756,27 @@ void MarkdownGrid::rebuild(bool erzwungen) {
                 if (g.rows.isEmpty() || g.rows.last() + md::kTableLine <= von) continue;
                 if (g.rows.first() >= bis) break;
                 md::TableGrid n;
+                n.slim = g.slim;
                 n.rows.reserve(g.rows.size());
                 for (const qreal y : g.rows) n.rows.append(u->abbilden(y));
                 n.cols = u->spalten.value(int(i), g.cols);
                 neu.append(std::move(n));
             }
-            md::gridLines(neu, m_von, m_bis, m_lines);
+            md::gridLines(neu, m_von, m_bis, m_lines, &m_kopf);
         }
         m_color = m_view->tableLineColor();
+        for (const md::QuoteBar& q : m_view->quoteBars()) {
+            const qreal oben = u ? u->abbilden(q.top) : q.top, unten = u ? u->abbilden(q.bottom) : q.bottom;
+            if (oben >= m_bis) break;
+            if (unten > m_von) m_balken.append({QRectF(q.x, oben, md::kQuoteBar, unten - oben), q.callout});
+        }
+        if (const md::RenderedDocument* d = m_view->shownDocument()) {
+            m_kopfFarbe = d->tableHead;
+            m_quoteColor = d->quoteLine;
+            m_accent = d->accent;
+        }
     }
-    if (hatte || !m_lines.isEmpty()) {
+    if (hatte || !m_lines.isEmpty() || !m_kopf.isEmpty() || !m_balken.isEmpty()) {
         update();
         emit linesChanged();
     }
@@ -605,23 +784,26 @@ void MarkdownGrid::rebuild(bool erzwungen) {
 
 //  Rechteckknoten wie Qts eigene Raender: eigene Geometrie liesse der Software-Renderer still weg.
 QSGNode* MarkdownGrid::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
-    if (m_lines.isEmpty() || !window()) {
+    if ((m_lines.isEmpty() && m_kopf.isEmpty() && m_balken.isEmpty()) || !window()) {
         delete old;
         return nullptr;
     }
     //  Transformknoten: neue Kinder einer schlichten Wurzel zeichnete der Software-Renderer ohne die Lage des Items.
     QSGNode* wurzel = old ? old : new QSGTransformNode;
     QSGNode* k = wurzel->firstChild();
-    for (const QRectF& r : m_lines) {
+    const auto rechteck = [&](const QRectF& r, const QColor& farbe) {
         auto* linie = static_cast<QSGRectangleNode*>(k);
         if (!linie) {
             linie = window()->createRectangleNode();
             wurzel->appendChildNode(linie);
         }
         linie->setRect(r);
-        linie->setColor(m_color);
+        linie->setColor(farbe);
         k = linie->nextSibling();
-    }
+    };
+    for (const QRectF& r : m_kopf) rechteck(r, m_kopfFarbe);   // die Kopfflaeche unter den Linien
+    for (const QRectF& r : m_lines) rechteck(r, m_color);
+    for (const auto& [r, hinweis] : m_balken) rechteck(r, hinweis ? m_accent : m_quoteColor);
     while (k) {
         QSGNode* weiter = k->nextSibling();
         wurzel->removeChildNode(k);
@@ -666,11 +848,33 @@ int MarkdownViewport::naechsteStelle(QPointF p) const {
     return beste;
 }
 
+//  Nur die gezeichneten Bloecke: ein Kaestchen ausserhalb des Fensters trifft niemand.
+QTextBlock MarkdownViewport::kaestchenBei(QPointF p) const {
+    if (!m_view || !m_view->shownDocument() || m_revision != m_view->revision()) return {};
+    for (const Stueck& s : m_bloecke) {
+        const QTextLayout* tl = s.tl ? s.tl : s.block.layout();
+        if (!tl || tl->lineCount() == 0 || p.y() < s.pos.y() - 8 || p.y() > s.pos.y() + tl->lineAt(0).rect().bottom() + 8
+            || !s.block.textList() || s.block.blockFormat().marker() == QTextBlockFormat::MarkerType::NoMarker)
+            continue;
+        const QRectF r = md::kaestchenLage(s.block, tl, s.pos);
+        const qreal rand = r.width() * 0.3;
+        if (r.adjusted(-rand, -rand, rand, rand).contains(p)) return s.block;
+    }
+    return {};
+}
+
 bool MarkdownViewport::childMouseEventFilter(QQuickItem* item, QEvent* e) {
     if (item != m_text) return false;
     switch (e->type()) {
     case QEvent::MouseButtonPress: {
         const auto* me = static_cast<QMouseEvent*>(e);
+        if (me->button() == Qt::LeftButton) {
+            const QTextBlock b = kaestchenBei(mapFromScene(me->scenePosition()));
+            if (b.isValid() && m_view->toggleTask(b)) {
+                m_zug = false;
+                return true;
+            }
+        }
         //  Dritter Klick: Qt zieht dann absatzweise.
         const bool dreifach = m_doppel.isValid()
             && m_doppel.elapsed() < QGuiApplication::styleHints()->mouseDoubleClickInterval();
@@ -709,6 +913,10 @@ void MarkdownViewport::setView(MarkdownView* v) {
         m_conns << connect(v, &MarkdownView::decorationsChanged, this, [this] { follow(true); })
                 << connect(v, &MarkdownView::stateChanged, this, [this] {
                        if (m_view && (!m_view->shownDocument() || m_view->revision() != m_revision)) follow(true);
+                   })
+                << connect(v, &MarkdownView::blockChanged, this, [this](int nummer) {
+                       m_neu << nummer;
+                       update();
                    });
     }
     emit viewChanged();
@@ -1171,6 +1379,35 @@ void listenMarke(QSGTextNode* text, const QTextBlock& b, const QTextLayout* tl, 
     text->addTextLayout(pos + QPointF(x, erste.y() + erste.ascent() - z.ascent()), &marke);
 }
 
+// Aufgabe `- [ ]`/`- [x]` statt des Zeichens: addTextLayout zeichnet keine Marker. Ein Bildknoten je Kaestchen, die
+// Textur je Zustand und Groesse einmal je Dokument.
+void kaestchen(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, QSGNode* wurzel, const QTextBlock& b,
+               const QTextLayout* tl, QPointF pos, const md::RenderedDocument& doc, bool erledigt) {
+    const QTextCharFormat cf = b.charFormat();
+    const QRectF lage = md::kaestchenLage(b, tl, pos);
+    const qreal seite = lage.width();
+    const qreal dpr = win->effectiveDevicePixelRatio();
+    QSGTexture*& tex = bilder[QStringLiteral("\x01kaestchen ") + QString::number(int(erledigt)) + QLatin1Char(' ')
+                              + QString::number(seite) + QLatin1Char(' ') + QString::number(dpr)];
+    if (!tex) {
+        const int px = qCeil(seite * dpr);
+        QImage img(px, px, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        QPainter p(&img);
+        p.scale(dpr, dpr);
+        md::maleKaestchen(p, QRectF(0, 0, seite, seite), erledigt,
+                          cf.hasProperty(QTextFormat::ForegroundBrush) ? cf.foreground().color() : doc.text, doc.accent,
+                          doc.background);
+        p.end();
+        tex = win->createTextureFromImage(img);
+    }
+    QSGImageNode* n = win->createImageNode();
+    n->setTexture(tex);
+    n->setFiltering(QSGTexture::Linear);
+    n->setRect(lage);
+    wurzel->appendChildNode(n);
+}
+
 // Hoch- und tiefgestellte Stuecke: im Zeilenlayout durchsichtig, hier verschoben nachgezeichnet. Versatz wie Qts
 // Textflaeche, aus der ungekuerzten Schrift; die Groesse wie Qts Layout, zwei Drittel.
 void hochTief(QSGTextNode* text, QPointF pos, const QTextLayout* tl, const QTextFragment& frag, int blockPos,
@@ -1271,7 +1508,11 @@ QSGNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, const md::
         }
     }
     text->addTextLayout(pos, tl, -1, -1, erste, anzahl);
-    if (block.textList()) listenMarke(text, block, tl, pos, doc.text);
+    if (block.textList()) {
+        const auto marke = block.blockFormat().marker();
+        if (marke == QTextBlockFormat::MarkerType::NoMarker) listenMarke(text, block, tl, pos, doc.text);
+        else kaestchen(win, bilder, knoten, block, tl, pos, doc, MarkdownView::taskDone(block));
+    }
     for (const QTextFragment& frag : std::as_const(hochtief)) hochTief(text, pos, tl, frag, block.position(), doc);
     knoten->appendChildNode(text);
     return knoten;
@@ -1309,9 +1550,26 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->flaechen->appendChildNode(n);
     }
     const qreal bereich = m_bis - m_von;
+    //  Erst die sichtbare Hoehe, dann der Vorlauf nach Abstand, je Bild nur ein paar ms: drei Hoehen auf einmal
+    //  formten nach Sprung oder Wechsel ueber 100 ms in einem Bild.
+    std::vector<std::pair<qreal, int>> reihe;
+    reihe.reserve(m_bloecke.size());
+    for (int i = 0; i < m_bloecke.size(); ++i) {
+        const Stueck& s = m_bloecke[i];
+        const QTextLayout* tl = s.tl ? s.tl : s.block.layout();
+        const QRectF r = tl ? tl->boundingRect().translated(s.pos) : QRectF(s.pos, QSizeF());
+        reihe.emplace_back(qMax<qreal>(0, qMax(m_top - r.bottom(), r.top() - (m_top + m_height))), i);
+    }
+    std::stable_sort(reihe.begin(), reihe.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    constexpr qint64 kVorlaufNs = 4'000'000;
+    QElapsedTimer uhr;
+    uhr.start();
+    bool offen = false;
+    QList<int> spaeter;
     QSet<int> da;
     da.reserve(m_bloecke.size());
-    for (const Stueck& s : std::as_const(m_bloecke)) {
+    for (const auto& [abstand, i] : reihe) {
+        const Stueck& s = m_bloecke[i];
         QTextLayout* tl = s.tl ? s.tl : s.block.layout();
         if (!tl || tl->lineCount() == 0) continue;
         const int pos = s.block.position();
@@ -1329,12 +1587,20 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
             anzahl = letzte - erste;
             if (anzahl <= 0) continue;
         }
-        da.insert(s.nummer);
         auto it = w->teile.find(s.nummer);
-        if (it != w->teile.end()) {
-            if (it->von == von && it->bis == bis && it->erste == erste && it->anzahl == anzahl) continue;
-            w->weg(it);
+        const bool gebaut = it != w->teile.end();
+        if (gebaut) da.insert(s.nummer);
+        if (gebaut && it->von == von && it->bis == bis && it->erste == erste && it->anzahl == anzahl
+            && !m_neu.contains(s.nummer))
+            continue;
+        //  Ein veralteter Teil ausserhalb der Sicht bleibt stehen, bis er an der Reihe ist.
+        if (abstand > 0 && uhr.nsecsElapsed() > kVorlaufNs) {
+            offen = true;
+            if (m_neu.contains(s.nummer)) spaeter << s.nummer;
+            continue;
         }
+        da.insert(s.nummer);
+        if (gebaut) w->weg(it);
         QSGNode* k = teil(window(), w->bilder, *doc, s.block, tl, s.pos, von, bis, erste, anzahl, m_selFarbe,
                           m_renderType);
         w->text->appendChildNode(k);
@@ -1348,15 +1614,10 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->weg(it);
         it = w->teile.erase(it);
     }
+    m_neu = std::move(spaeter);
+    //  Aus dem Renderfaden nur ueber die Schlange: update() gehoert dem GUI-Faden.
+    if (offen) QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
     return w;
-}
-
-QVariantMap MarkdownView::frontMatterBox() const {
-    if (!m_ownDoc || !m_ready || !m_ownDoc->metaFrame) return {};
-    QRectF r = m_ownDoc->documentLayout()->frameBoundingRect(m_ownDoc->metaFrame);
-    if (const UmbruchVorschau* u = umbruch()) r = u->abbilden(r, true);
-    return {{QStringLiteral("x"), r.x()}, {QStringLiteral("y"), r.y()},
-            {QStringLiteral("width"), r.width()}, {QStringLiteral("height"), r.height()}};
 }
 
 bool MarkdownView::copyCode(int index) const {

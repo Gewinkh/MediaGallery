@@ -522,6 +522,41 @@ Item {
             }
 
             SettingsGroup {
+                key: "view.markdown-tables"
+                title: App.uiText(App.language, "SettingsViewMdTables")
+                Layout.fillWidth: true
+
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: App.uiText(App.language, "SettingsViewMdTablesHint")
+                    color: App.themeTextMuted
+                    font.pixelSize: 11
+                }
+
+                ButtonGroup { id: mdTablesGroup }
+
+                Repeater {
+                    model: [
+                        { label: App.uiText(App.language, "MdTablesSlim"), full: false },
+                        { label: App.uiText(App.language, "MdTablesFull"), full: true }
+                    ]
+                    delegate: RadioButton {
+                        required property var modelData
+                        text: modelData.label
+                        checked: App.markdownTablesFull === modelData.full
+                        ButtonGroup.group: mdTablesGroup
+                        onToggled: if (checked) App.setMarkdownTablesFull(modelData.full)
+                        contentItem: Text {
+                            text: parent.text; color: App.themeTextPrimary
+                            leftPadding: parent.indicator.width + 6
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup {
                 key: "view.extract-style"
                 title: App.uiText(App.language, "SettingsViewExtractStyle")
                 Layout.fillWidth: true

@@ -3,6 +3,7 @@
 #include "editor/SyntaxPalette.h"
 
 #include <QFont>
+#include <QPainter>
 #include <QRectF>
 #include <QSet>
 #include <QTextBlock>
@@ -33,6 +34,7 @@ struct RenderStyle {
     //  Aus: die Ansicht zeichnet Text und Tabellenlinien selbst, Farben stehen dann auch in den Zeilenformaten. Das PDF
     //  behaelt Qts Linien, weil Qt dort Tabellen umbricht und den Kopf wiederholt.
     bool qtTableLines = true;
+    bool fullTables = false;     // volles Gitter mit Kopfflaeche; sonst schlank: nur waagrechte Linien, Kopf in Kapitaelchen
 };
 
 inline constexpr int kAnchorProperty = QTextFormat::UserProperty + 1;   // Anker einer Ueberschrift am Block
@@ -48,30 +50,64 @@ struct CodeBox {
     QString language;
 };
 
+// Zitatkasten fuer den Balken am linken Rand; `callout` (`> [!typ]`) in der Akzentfarbe.
+struct QuoteFrame {
+    QTextFrame* frame;
+    bool callout;
+};
+inline constexpr qreal kQuoteBar = 3;
+struct QuoteBar {
+    qreal x, top, bottom;
+    bool callout;
+};
+
+// Eintrag des Inhaltsverzeichnisses: Ebene 1-3 im Fluss, nicht in Listen oder Zitaten.
+struct Ueberschrift {
+    int level;
+    int position;   // erstes Zeichen des Blocks
+    QString text;
+};
+
 class RenderedDocument : public QTextDocument {
 public:
+    QList<Ueberschrift> headings; // von oben nach unten
+    QString title;                // einziges H1, steht ueber dem Verzeichnis; sonst leer
     QList<CodeBox> codeBoxes;     // von oben nach unten
     QList<QTextTable*> tables;    // von oben nach unten, ohne die Karte der Kopfdaten
+    QList<QuoteFrame> quotes;     // nach Anfang, aeussere vor inneren
     QColor tableLine;
+    bool fullTables = false;
+    QColor tableHead;             // schlank die Linie unter dem Kopf, voll die durchscheinende Kopfflaeche
+    QColor quoteLine, accent;
     QColor text;                  // Grundfarbe: Text ohne eigenen Farbbereich
-    QTextFrame* metaFrame = nullptr;
+    QColor background;            // Haken im erledigten Aufgaben-Kaestchen
     // (Position im Dokument, Quellzeile), beide aufsteigend: haelt beim Wechsel zum Rohtext dieselbe Stelle.
     QList<QPair<int, int>> sourceLines;
 };
 // Quellzeile des Blocks an `position` und umgekehrt der Anfang des Blocks einer Quellzeile; -1 ohne Eintrag.
 int sourceLineAt(const RenderedDocument& doc, int position);
+//  Ab zwei Eintraegen lohnt die Spalte; die Ansicht und der Arbeitsfaden entscheiden danach dieselbe Breite.
+inline bool hatVerzeichnis(const RenderedDocument& doc) { return doc.headings.size() >= 2; }
 int positionOfSourceLine(const RenderedDocument& doc, int line);
+
+// Aufgaben-Kaestchen `- [ ]`/`- [x]` vor der ersten Zeile eines Listenblocks, fuer Ansicht und PDF gleich: Lage zur
+// Blocklage `pos` und Zeichnung in `r` (offen: Rahmen in `rand`; erledigt: Flaeche `akzent`, Haken in `grund`).
+QRectF kaestchenLage(const QTextBlock& b, const QTextLayout* tl, QPointF pos);
+void maleKaestchen(QPainter& p, const QRectF& r, bool erledigt, const QColor& rand, const QColor& akzent,
+                   const QColor& grund);
 
 // Linien einer Tabelle in Dokumentkoordinaten, je `kTableLine` breit: waagrecht ab `rows`, senkrecht ab `cols`, aufsteigend.
 inline constexpr qreal kTableLine = 1;
 struct TableGrid {
     QList<qreal> rows;
     QList<qreal> cols;
+    bool slim = false;
 };
 TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table);
 QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qreal pad);
-// Die Linienrechtecke aller Tabellen, die [von, bis) beruehren; `grids` von oben nach unten.
-void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out);
+// Die Linienrechtecke aller Tabellen, die [von, bis) beruehren; `grids` von oben nach unten. In `kopf` (Farbe
+// `tableHead`) schlank die Linie unter dem Kopf, voll die Kopfflaeche; ohne `kopf` faellt beides weg bzw. in `out`.
+void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf = nullptr);
 
 RenderedDocument* buildDocument(const Document& doc, const RenderStyle& style,
                                 const std::atomic<bool>* abort = nullptr);

@@ -2,6 +2,7 @@
 #include "core/SearchPattern.h"
 #include "editor/SyntaxPalette.h"
 
+#include <QFont>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -113,6 +114,9 @@ public:
                                            bool caseSensitive, bool wholeWords);
     Q_INVOKABLE int replaceAll(const QString& needle, const QString& replacement,
                                bool caseSensitive, bool wholeWords);
+    // Ersetzt `alt` an `pos` durch `neu` als EIN Schritt (eine Aenderung, ein Undo); falsch, wenn dort anderes steht.
+    // Fuer Aenderungen, die schon in der Datei stehen (Haken der Markdown-Ansicht).
+    Q_INVOKABLE bool replaceAt(int pos, const QString& alt, const QString& neu);
 
     Q_INVOKABLE bool usesRegex(const QString& needle) const;
 
@@ -133,6 +137,8 @@ private:
     void zeilenVorab(int generation, int zeilen);
     void hinweise(int generation, const std::shared_ptr<LadeUebergabe>& ueber, int zeilen, bool falten);
     void fertig(int generation, QTextDocument* doc, bool ok);
+    void vorwaermen(int generation, QList<std::pair<QFont, QString>> vorrat);
+    void waermeSchritt();
     void tabBreiteAnwenden();
 
     QQuickTextDocument* m_quickDoc = nullptr;
@@ -151,6 +157,9 @@ private:
     std::unique_ptr<QTextDocument> m_fertig;
     //  Das zuletzt eingehaengte: die TextEdit gibt ein uebergebenes Dokument beim naechsten Tausch nicht frei.
     QPointer<QTextDocument> m_eingehaengt;
+    //  Je Schrift die Zeichen, deren Rueckfall der GUI-Faden noch nicht gesucht hat; abgearbeitet in kurzen Scheiben.
+    QList<std::pair<QFont, QString>> m_waerme;
+    bool m_waermeLaeuft = false;
 };
 
 }  // namespace mg::editor
