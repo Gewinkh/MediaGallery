@@ -238,6 +238,7 @@ signals:
 
 private:
     explicit AppSettings(QObject* parent = nullptr);
+    bool eventFilter(QObject* o, QEvent* e) override;
     // `mutable`, weil `designProfile() const` einen alten gespeicherten Wert einmalig umrechnet und zurückschreibt.
     // Nach außen ändert das nichts - dieselbe Frage liefert danach dieselbe Antwort.
     mutable QSettings m_settings;

@@ -1,6 +1,6 @@
 #include "media/FolderService.h"
 #include "core/ISettings.h"
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include <QDir>
 #include "core/PathUtils.h"
 

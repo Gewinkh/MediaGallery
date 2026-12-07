@@ -128,6 +128,8 @@ private:
     void fensterSichern(int anker);
     void fensterAbgeben(int w0, int w1);
     void vorlaufNachholen();
+    void verschiebungenMelden(const std::vector<std::pair<int64_t, int64_t>>& meldungen);
+    void sichtNachholen();
 
     int inhaltGeaendert(int from, int length, bool auslegenErlaubt);
     int bereichGeaendert(int from, int length);
@@ -167,6 +169,8 @@ private:
     bool m_vorlaufOffen = false;      // im Zug nur die Sicht ausgelegt
     qreal m_sichtOben = 0, m_sichtUnten = -1;
     bool m_inArbeit = false;
+    bool m_meldet = false;      // `verschoben` laeuft: die Ansicht rueckt, ihre neue Sicht kommt mitten hinein
+    bool m_sichtOffen = false;  // dabei gemeldete Sicht, nach den Meldungen ausgelegt
     int m_bereichBis = -1;  // letzter Block der laufenden Aenderung
     bool m_inhaltKommt = false;  // `contentsChange` kam: der folgende `documentChanged` ist eine Textaenderung
     std::vector<std::pair<int64_t, int64_t>> m_offenMeldungen;  // aus Abfragen, nachgereicht

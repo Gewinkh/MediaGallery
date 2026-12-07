@@ -9,6 +9,7 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextFormat>
+#include <QTextBoundaryFinder>
 #include <QTextOption>
 #include <atomic>
 #include <memory>
@@ -34,10 +35,13 @@ struct RenderStyle {
     //  Aus: die Ansicht zeichnet Text und Tabellenlinien selbst, Farben stehen dann auch in den Zeilenformaten. Das PDF
     //  behaelt Qts Linien, weil Qt dort Tabellen umbricht und den Kopf wiederholt.
     bool qtTableLines = true;
-    bool fullTables = false;     // volles Gitter mit Kopfflaeche; sonst schlank: nur waagrechte Linien, Kopf in Kapitaelchen
+    //  Nur Software-Renderer: Qts deckende Toenungen zerstueckeln die Schadensregion, als `kHintergrund` malt die Ansicht.
+    bool eigeneToenung = false;
+    bool fullTables = false;    // volles Gitter mit Kopfflaeche; sonst schlank: nur waagrechte Linien, Kopf in Kapitaelchen
 };
 
 inline constexpr int kAnchorProperty = QTextFormat::UserProperty + 1;   // Anker einer Ueberschrift am Block
+inline constexpr int kHintergrund = QTextFormat::UserProperty + 2;      // Toenung (QRgb) eines Farbbereichs der Zeile
 // Hoehe der Kopfleiste ueber einem Code-Block; den Kasten selbst zeichnet die Oberflaeche.
 inline constexpr int kCodeHeader = 28;
 inline constexpr QLatin1StringView kDetailsScheme("mg-details:");
@@ -121,6 +125,8 @@ struct LayoutVorgabe {
 // Legt im Arbeitsfaden aus: das Formen ist der teuerste Schritt, und die TextEdit fragt beim Einhaengen nach der Groesse.
 void layoutDocument(QTextDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort);
 void layoutAbschliessen(QTextDocument& doc, const std::atomic<bool>* abort);
+QList<std::pair<QFont, QString>> rueckfallZeichen(const QTextDocument& doc);
+bool rueckfallWaermen(QList<std::pair<QFont, QString>>& vorrat, int ms);
 Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirection ohneRichtung);
 
 QRectF codeBoxRect(const RenderedDocument& doc, const CodeBox& box);
@@ -128,6 +134,8 @@ QString codeBoxText(const CodeBox& box);
 // Breitenvorschau: Blocklayout kopiert, `dw` breiter umbrochen wie Qt; nullptr = starr (Tabelle ausser `zelle`, Bild).
 std::unique_ptr<QTextLayout> vorschauLayout(const QTextBlock& b, bool zelle = false);
 qreal vorschauBrechen(QTextLayout& tl, const QTextBlock& b, qreal dw);
+std::pair<qreal, qreal> vorschauSpanne(const QTextLayout& tl, const QTextBlock& b, qreal dw,
+                                       std::optional<QTextBoundaryFinder>& grenzen);
 
 // Spalten einer Tabelle wie Qts Tabellenlayout, in 1/64 px wie Qts Festkomma; leer = starr (Rechnung trifft Qt nicht).
 struct TabellenSpalten {

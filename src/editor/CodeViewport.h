@@ -51,9 +51,12 @@ signals:
     void viewportChanged();
     void activeChanged();
     void backgroundColorChanged();
+    //  Die Sichtbreite hat sich seit dem letzten Bild geaendert; kommt einmal je Bild vor dem Abgleich.
+    void breiteFaellig();
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
+    void updatePolish() override;
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private slots:
@@ -70,8 +73,8 @@ private:
     qreal m_top = 0, m_height = 0, m_left = 0, m_width = 0;
     qreal m_von = 0, m_bis = -1;        // senkrechter Bereich mit Vorlauf, in eigenen Koordinaten
     qreal m_hVon = 0, m_hBis = 0;       // waagrecht, nur fuer Zeilen breiter als der Bereich
-    int m_stand = 0;                    // erhoeht, wenn kein gebautes Bild mehr taugt: Farben, Schrift, Breite
-    bool m_schmutz = true;              // Dokument geaendert: Kennungen der Bilder pruefen
+    int m_stand = 0;                    // erhoeht, wenn kein gebautes Bild mehr taugt: Farben, Schrift
+    bool m_schmutz = true;              // Dokument oder Breite geaendert: Kennungen der Bilder pruefen
     int m_erster = 0;                   // erster Block im Bereich beim letzten Zeichnen
     int m_selVon = 0, m_selBis = 0;
     QColor m_textFarbe, m_selFarbe, m_selTextFarbe;
@@ -84,6 +87,7 @@ private:
     QTimer m_blink;
     QTimer m_zugRuhe;
     bool m_imZug = false;               // Breite aendert sich gerade: nur die Sicht rastern
+    bool m_breiteFaellig = false;
     std::atomic<int> m_gebaut{0};
     std::atomic<qint64> m_lebend{0};
     std::atomic<int> m_rohe{0};

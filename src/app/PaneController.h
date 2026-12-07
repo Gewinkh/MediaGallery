@@ -5,7 +5,7 @@
 #include <QUrl>
 
 #include "core/ISettings.h"
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include "media/FolderService.h"
 #include "media/MediaModel.h"
 #include "media/MediaProxyModel.h"

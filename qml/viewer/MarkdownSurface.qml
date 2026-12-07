@@ -111,7 +111,8 @@ Item {
     readonly property real _tocBreite: 220
     //  Erst waechst die Lesespalte bei 48 Abstand auf volle Breite, danach erst der Abstand bis 96.
     readonly property real _tocRaum: flick.width - 2 * root._pad - root._tocBreite
-    readonly property real _tocAbstand: Math.max(48, Math.min(96, root._tocRaum - root._maxWidth))
+    readonly property real _tocAbstand: root._abstandBei(root._tocRaum)
+    function _abstandBei(raum) { return Math.max(48, Math.min(96, raum - root._maxWidth)) }
     readonly property real _breiteMit: Math.min(root._tocRaum - root._tocAbstand, root._maxWidth)
     readonly property bool _tocPlatz: root._breiteMit >= 700
     readonly property bool _tocDa: view.hasToc && root._tocPlatz
@@ -257,7 +258,13 @@ Item {
         MarkdownViewport {
             id: sicht
             objectName: "markdownViewport"
-            x: Math.max(root._pad, (flick.width - width - (root._tocDa ? root._tocAbstand + root._tocBreite : 0)) / 2)
+            //  Allein aus flick.width, gleich der Mitte zwischen Rand und Verzeichnis: ueber `width` kam die Breite einen
+            //  Schritt spaeter an, x sprang je Teilerschritt hin und zurueck, und Qts Software-Zeichner lief jedes Mal alle
+            //  Textknoten darunter neu durch.
+            x: {
+                const raum = flick.width - 2 * root._pad - (root._tocDa ? root._tocBreite : 0)
+                return root._pad + Math.max(0, raum - (root._tocDa ? root._abstandBei(raum) : 0) - root._maxWidth) / 2
+            }
             y: root._pad
             width: root._sollBreite
             height: doc.height

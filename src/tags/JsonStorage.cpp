@@ -1,4 +1,4 @@
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 
 #include "core/MGStorage.h"
 #include "core/PathUtils.h"
@@ -742,19 +742,6 @@ void JsonStorage::deleteTag(const QString& tag) {
     m_tagColors.remove(tag);
     for (auto it = m_fileMeta.begin(); it != m_fileMeta.end(); ++it)
         it->tags.removeAll(tag);
-}
-
-void JsonStorage::applyToItems(QVector<MediaItem>& items) const {
-    // Ordner OHNE Sidecar sind der Normalfall - dann gibt es nichts zu übertragen, und `fileName()` wird gar nicht
-    // erst gerufen: bei einem Ordner mit 300 Dateien 300 Allokationen weniger.
-    if (m_fileMeta.isEmpty()) return;
-
-    for (auto& item : items) {
-        auto it = m_fileMeta.constFind(item.fileName());
-        if (it == m_fileMeta.constEnd()) continue;
-        const FileMeta& meta = *it;
-        item.tags = meta.tags;
-    }
 }
 
 void JsonStorage::renameFile(const QString& oldName, const QString& newName) {

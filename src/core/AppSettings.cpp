@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QFile>
 #include <QSaveFile>
+#include <QTimer>
 #include <algorithm>
 
 QJsonObject ThemeColors::toJson() const {
@@ -306,7 +307,17 @@ AppSettings& AppSettings::instance() {
     return inst;
 }
 AppSettings::AppSettings(QObject* parent)
-    : QObject(parent), m_settings("MediaGallery", "MediaGallery") {}
+    : QObject(parent), m_settings("MediaGallery", "MediaGallery") {
+    m_settings.installEventFilter(this);
+}
+
+//  QSettings schreibt sonst nach JEDER Aenderung die ganze Datei mit fdatasync im GUI-Faden (ext4 3-10 ms), beim
+//  Zug am Teiler oder an einem Regler je Schritt. Gebuendelt hoechstens einmal je Sekunde; Wichtiges ruft sync().
+bool AppSettings::eventFilter(QObject* o, QEvent* e) {
+    if (o != &m_settings || e->type() != QEvent::UpdateRequest) return QObject::eventFilter(o, e);
+    QTimer::singleShot(1000, this, [this] { m_settings.sync(); });
+    return true;
+}
 
 QSize AppSettings::windowSize() const {
     return m_settings.value("window/size", QSize(1280, 800)).toSize();

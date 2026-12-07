@@ -115,6 +115,16 @@ FocusScope {
     //  Ein Haken in der gerenderten Markdown-Ansicht, den der verdeckte Rohtext nicht selbst nachtragen konnte: er liest
     //  beim Zeigen neu.
     property bool _gerendertGeschrieben: false
+    //  Erster Wechsel zum Rohtext einer Markdown-Datei: die gerenderte Sicht bleibt stehen, bis der Text eingehaengt ist.
+    //  Sonst kamen leere Seite, Platzhalter ab Zeile 1 und dann die Zielzeile nacheinander - ein Flackern.
+    property bool _rohtextDeckt: false
+    function _rohtextAufdecken() {
+        if (!root._rohtextDeckt) return
+        root._rohtextDeckt = false
+        //  Was das Rad waehrenddessen in der gerenderten Sicht gerollt hat, gilt auch im Rohtext.
+        const g = surface.item && surface.item.topSourceLine ? surface.item : null
+        if (g && rohtext.item && root._rohtextAktiv) rohtext.item.showSourceLine(g.topSourceLine())
+    }
     //  An der Eigenschaft selbst, nicht in den Knopf-Handlern: `_datevTable`
     //  wird auch aus dem Menue und aus Pruefstaenden gesetzt.
     //  Tabelle und Rohtext bearbeiten dieselbe Datei. Beim Umschalten schreibt
@@ -133,8 +143,10 @@ FocusScope {
             if ((geschrieben || root._gerendertGeschrieben) && rohtext.item) rohtext.item.reloadFromDisk()
             root._gerendertGeschrieben = false
             root._rohtextGesehen = true
+            root._rohtextDeckt = gerendert !== null && rohtext.item !== null && rohtext.item.laedt === true
             if (zeile >= 0 && rohtext.item) Qt.callLater(rohtext.item.showSourceLine, zeile)
         } else if (rohtext.item) {
+            root._rohtextDeckt = false
             const zeileRoh = gerendert ? rohtext.item.topSourceLine() : -1
             const geaendert = rohtext.item.dirty === true || root._rohtextGeaendert
             rohtext.item.save()
@@ -145,6 +157,7 @@ FocusScope {
         }
     }
     readonly property bool _rohtextAktiv: root._hatRohtext && !root._datevTable
+    readonly property bool _gerendertZeigen: !root._rohtextAktiv || root._rohtextDeckt
     readonly property bool _showTable: root._isTable && !root._isDatev && root._datevTable
     readonly property bool _showWebPreview:  root._isWebRenderable && root._htmlPreview
 
@@ -228,6 +241,7 @@ FocusScope {
         //  Neue Datei, neue Historie: der Rohtext wird erst wieder erzeugt,
         //  wenn jemand hinschaut.
         root._rohtextGesehen = false
+        root._rohtextDeckt = false
         root._rohtextGeaendert = false
         root._gerendertGeschrieben = false
 
@@ -413,9 +427,9 @@ FocusScope {
     //  das ganze Dokument neu aus (840-KB-Markdown im Splitscreen: 7 Bilder/s). Ohne Anker bleibt die letzte Größe stehen.
     Loader {
         id: surface
-        anchors.fill: root._rohtextAktiv ? undefined : parent
+        anchors.fill: root._gerendertZeigen ? parent : undefined
         active: root._loaded
-        visible: !root._rohtextAktiv
+        visible: root._gerendertZeigen
         onItemChanged: {
             if (!item) return
             if (item.hasOwnProperty("kind"))
@@ -456,6 +470,9 @@ FocusScope {
         anchors.fill: root._rohtextAktiv ? parent : undefined
         active: root._hatRohtext && root._rohtextGesehen
         visible: root._rohtextAktiv
+        //  Verdeckt legt der Rohtext wie sichtbar aus, zeichnet aber nicht; das Rad geht an die gerenderte Sicht.
+        opacity: root._rohtextDeckt ? 0 : 1
+        enabled: !root._rohtextDeckt
         source: "qrc:/qml/viewer/TextSurface.qml"
         onItemChanged: { if (item) item.source = root.path }
     }
@@ -463,6 +480,9 @@ FocusScope {
         target: rohtext.item
         ignoreUnknownSignals: true
         function onDirtyChanged() { if (rohtext.item.dirty) root._rohtextGeaendert = true }
+        function onEingehaengt() { root._rohtextAufdecken() }
+        //  Abgebrochenes Laden haengt nichts ein; nach einem fertigen ist `_rohtextDeckt` schon zurueck.
+        function onLaedtChanged() { if (!rohtext.item.laedt) Qt.callLater(root._rohtextAufdecken) }
     }
     //  Verweis aus einer Markdown-Datei auf eine andere Datei: liegt sie in der Galerie, blaettert der Viewer hin,
     //  sonst oeffnet sie das System.
@@ -496,6 +516,13 @@ FocusScope {
         value: (topBar.visible && !root.immersiveActive) ? topBar.height : 0
         when: surface.item !== null && (root.type === 0 || root.type === 3 || root.type === 4
                                          || root.type === 5)
+        restoreMode: Binding.RestoreNone
+    }
+    Binding {
+        target: rohtext.item
+        property: "verdeckt"
+        value: root._rohtextDeckt
+        when: rohtext.item !== null
         restoreMode: Binding.RestoreNone
     }
     Binding {

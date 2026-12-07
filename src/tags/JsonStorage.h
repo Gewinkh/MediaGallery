@@ -8,7 +8,6 @@
 #include <QColor>
 #include <QList>
 #include "core/MGStorage.h"
-#include "media/MediaItem.h"
 #include "tags/TagCategory.h"
 
 struct TagInfo {
@@ -67,7 +66,13 @@ public:
     QStringList allTags() const;
     QStringList filesWithTag(const QString& tag) const;
 
-    void applyToItems(QVector<MediaItem>& items) const;
+    //  Fuer das Einlesen eines Ordners: ohne Eintraege entfaellt jede Suche, und
+    //  der Zeiger erspart die Kopie der Liste; nullptr = Datei ohne Eintrag.
+    bool hasFileMeta() const { return !m_fileMeta.isEmpty(); }
+    const QStringList* tagsFor(const QString& fileName) const {
+        const auto it = m_fileMeta.constFind(fileName);
+        return it == m_fileMeta.constEnd() ? nullptr : &it->tags;
+    }
 
     void renameFile(const QString& oldName, const QString& newName);
     void removeFile(const QString& fileName);

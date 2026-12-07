@@ -15,13 +15,10 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QFile>
-#include <QHash>
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QQuickItem>
-#include <QRawFont>
 #include <QRunnable>
 #include <QSet>
 #include <QThreadPool>
@@ -29,7 +26,6 @@
 #include <QFontMetricsF>
 #include <QTextBlock>
 #include <QTextCursor>
-#include <QTextLayout>
 
 #include <algorithm>
 #include <chrono>
@@ -56,44 +52,6 @@ struct Geladen {
         delete doc;
     }
 };
-
-//  Zeichen, die die erste Schrift nicht hat, je Schrift (Grundschrift oder fett/kursiv aus dem Faerber). Nur Bloecke
-//  mit Zeichen ueber 0x7F werden angesehen; die Formate stehen am Layout des Blocks, nicht im Text.
-QList<std::pair<QFont, QString>> rueckfallZeichen(const QTextDocument& doc, const QFont& schrift) {
-    const QRawFont erste = QRawFont::fromFont(schrift);
-    QHash<char32_t, bool> fehlt;
-    QList<std::pair<QFont, QString>> aus;
-    QList<QSet<char32_t>> schon;
-    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
-        const QString t = b.text();
-        const auto* p = reinterpret_cast<const char16_t*>(t.constData());
-        if (std::all_of(p, p + t.size(), [](char16_t c) { return c < 0x80; })) continue;
-        const QList<QTextLayout::FormatRange> formate = b.layout() ? b.layout()->formats() : QList<QTextLayout::FormatRange>();
-        for (qsizetype i = 0; i < t.size(); ++i) {
-            char32_t c = t.at(i).unicode();
-            const qsizetype von = i;
-            if (QChar::isHighSurrogate(c) && i + 1 < t.size() && t.at(i + 1).isLowSurrogate())
-                c = QChar::surrogateToUcs4(char16_t(c), t.at(++i).unicode());
-            if (c < 0x80) continue;
-            auto f = fehlt.constFind(c);
-            if (f == fehlt.cend()) f = fehlt.insert(c, !erste.supportsCharacter(c));
-            if (!*f) continue;
-            QFont s = schrift;
-            for (const QTextLayout::FormatRange& r : formate)
-                if (von >= r.start && von < r.start + r.length) s = r.format.font().resolve(schrift);
-            qsizetype k = 0;
-            while (k < aus.size() && !(aus[k].first == s)) ++k;
-            if (k == aus.size()) {
-                aus.append({s, QString()});
-                schon.append(QSet<char32_t>());
-            }
-            if (schon[k].contains(c)) continue;
-            schon[k].insert(c);
-            aus[k].second += QString::fromUcs4(&c, 1);
-        }
-    }
-    return aus;
-}
 
 SyntaxPalette aktuellePalette() {
     return activeController() ? activeController()->palette() : paletteForProfile(EditorProfile::Nightfall);
@@ -304,17 +262,16 @@ void CodeHighlighter::starten(const QString& pfad) {
         if (abort->load()) return;
         //  Qt sucht Rueckfallschriften je Faden neu (bis 25 ms je Zeichen in FcFontMatch): der GUI-Faden tut es, waehrend
         //  hier noch ausgelegt wird, statt im ersten Rollen nach dem Einhaengen.
-        if (auto vorrat = rueckfallZeichen(*doc, schrift); !vorrat.isEmpty()) {
+        if (auto vorrat = md::rueckfallZeichen(*doc); !vorrat.isEmpty()) {
             const std::lock_guard<std::mutex> l(anker->m);
             if (CodeHighlighter* b = anker->besitzer)
                 QMetaObject::invokeMethod(b, [b, gen, vorrat = std::move(vorrat)]() mutable {
                     b->vorwaermen(gen, std::move(vorrat));
                 }, Qt::QueuedConnection);
         }
-        if (v.width > 0) {
-            if (stufen) stufen->vollenden(abort.get());
-            md::layoutAbschliessen(*doc, abort.get());
-        }
+        //  Nicht ganz auslegen: das waren ~500 der ~570 ms bis zum Text; den Rest legen die Schritte im GUI-Faden nach,
+        //  die Ansicht haelt dabei ihre oberste Zeile.
+        if (v.width > 0) md::layoutAbschliessen(*doc, abort.get());
         if (abort->load()) return;
         doc->setProperty(kFoldVorrat, QVariant::fromValue(std::move(falt)));
         doc->setProperty(kProblemVorrat, QVariant::fromValue(std::move(probleme)));
@@ -381,19 +338,7 @@ void CodeHighlighter::vorwaermen(int generation, QList<std::pair<QFont, QString>
 }
 
 void CodeHighlighter::waermeSchritt() {
-    QElapsedTimer uhr;
-    uhr.start();
-    while (!m_waerme.isEmpty() && uhr.elapsed() < 4) {
-        auto& [schrift, zeichen] = m_waerme.first();
-        const qsizetype n = zeichen.size() > 1 && zeichen.at(0).isHighSurrogate() ? 2 : 1;
-        QTextLayout l(zeichen.left(n), schrift);
-        l.beginLayout();
-        l.createLine();
-        l.endLayout();
-        zeichen.remove(0, n);
-        if (zeichen.isEmpty()) m_waerme.removeFirst();
-    }
-    m_waermeLaeuft = !m_waerme.isEmpty();
+    m_waermeLaeuft = md::rueckfallWaermen(m_waerme, 4);
     if (m_waermeLaeuft) QMetaObject::invokeMethod(this, &CodeHighlighter::waermeSchritt, Qt::QueuedConnection);
 }
 

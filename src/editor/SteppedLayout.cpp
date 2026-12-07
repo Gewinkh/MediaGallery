@@ -368,8 +368,9 @@ void SteppedLayout::abrufen(const QTextBlock& b, int k) {
 void SteppedLayout::nachreichen() {
     m_nachreichenGeplant = false;
     const auto meldungen = std::exchange(m_offenMeldungen, {});
-    for (const auto& [ab, um] : meldungen) emit verschoben(ab / 64.0, um / 64.0);
+    verschiebungenMelden(meldungen);
     emit update(QRectF(0, 0, kUnendlich, kUnendlich));
+    sichtNachholen();
     melden();
 }
 
@@ -678,7 +679,7 @@ void SteppedLayout::abschliessen(int anker, int64_t ankerY, int erster, bool imm
     laeufeMelden(&meldungen);
     const int64_t um = anker >= 0 && anker < int(m_e.size()) ? m_hoehen.summeBis(anker) - ankerY : 0;
     if (um) m_halteAnker = -1;
-    for (const auto& [ab, d] : meldungen) emit verschoben(ab / 64.0, d / 64.0);
+    verschiebungenMelden(meldungen);
     if (um) {
         emit update(QRectF(0, 0, kUnendlich, kUnendlich));
     } else if (erster >= 0 && erster < int(m_e.size())) {
@@ -690,6 +691,17 @@ void SteppedLayout::abschliessen(int anker, int64_t ankerY, int erster, bool imm
     }
     melden();
     taktStarten();
+    sichtNachholen();
+}
+
+void SteppedLayout::verschiebungenMelden(const std::vector<std::pair<int64_t, int64_t>>& meldungen) {
+    m_meldet = true;
+    for (const auto& [ab, d] : meldungen) emit verschoben(ab / 64.0, d / 64.0);
+    m_meldet = false;
+}
+
+void SteppedLayout::sichtNachholen() {
+    if (std::exchange(m_sichtOffen, false)) setSicht(m_sichtOben, m_sichtUnten);
 }
 
 void SteppedLayout::vollenden(const std::atomic<bool>* abbruch) {
@@ -754,6 +766,11 @@ void SteppedLayout::setSicht(qreal oben, qreal unten) {
     m_sichtOben = oben;
     m_sichtUnten = unten;
     if (m_inArbeit) return;
+    //  Mitten in den Meldungen legte ein Auslegen die Hoehen um, und die restlichen Meldungen stimmten nicht mehr.
+    if (m_meldet) {
+        m_sichtOffen = true;
+        return;
+    }
     m_inArbeit = true;
     const int anker = ankerBlock();
     const int64_t ankerY = anker >= 0 ? m_hoehen.summeBis(anker) : 0;
@@ -765,8 +782,8 @@ void SteppedLayout::setSicht(qreal oben, qreal unten) {
 void SteppedLayout::setAnzeige(QObject* textItem) { m_anzeige = textItem; }
 
 void SteppedLayout::taktStarten() {
-    //  Im Ladefaden gibt es keine Ereignisschleife; dort legt `vollenden` alles aus.
-    //  Nur im Hauptfaden: auch Pool-Faeden haben einen Verteiler, aber keine Schleife; dort legt `vollenden` alles aus.
+    //  Nur im Hauptfaden: Pool-Faeden haben einen Verteiler, aber keine Schleife. Der Ladefaden reicht das Layout
+    //  begonnen weiter, die Schritte starten nach dem Umzug (`ThreadChange`).
     const QCoreApplication* app = QCoreApplication::instance();
     if ((fertig() && m_abgeben == 0 && !m_vorlaufOffen) || m_takt.isActive() || !app || thread() != app->thread()
         || thread() != QThread::currentThread() || !QAbstractEventDispatcher::instance())

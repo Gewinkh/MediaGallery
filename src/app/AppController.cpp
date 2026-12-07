@@ -8,7 +8,7 @@
 #include "docx/DocxDocument.h"
 
 #include "media/FolderService.h"
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include "tags/TagManager.h"
 #include "core/AppSettings.h"   // konkrete Settings-Signale für NOTIFY-Weiterleitung
 #include "core/Strings.h"

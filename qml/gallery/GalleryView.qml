@@ -239,8 +239,15 @@ Rectangle {
 
     // Der Software-Rasterer filtert jede Vorschau bilinear, das ist die halbe Bildzeit beim Rollen und beim Ziehen am
     // Teiler (Skalierung != 1); in Bewegung sieht man das ungefilterte Bild nicht, nach der Ruhe wird alles wieder weich.
-    readonly property bool _roughThumbs: GraphicsInfo.api === GraphicsInfo.Software && scrollQuiet.running
-    Timer { id: scrollQuiet; interval: 150 }
+    readonly property bool _roughThumbs: GraphicsInfo.api === GraphicsInfo.Software && _inBewegung
+    //  Nicht an `running` binden: restart() meldet es zweimal, jeder Teiler- oder Rollschritt schaltete jede Kachel hin und her.
+    property bool _inBewegung: false
+    Timer { id: scrollQuiet; interval: 150; onTriggered: root._inBewegung = false }
+    function _bewegt() {
+        if (GraphicsInfo.api !== GraphicsInfo.Software) return
+        _inBewegung = true
+        scrollQuiet.restart()
+    }
     readonly property int cellH: tileH + spacing
     //  Werden die Zeilen hoeher (Liste -> Raster, Zoom), parkt die ListView die ueberzaehligen Delegaten samt
     //  Kacheln und Bildern im Vorrat und gibt sie nie frei; nach kurzer Ruhe leert ein Aus-und-An den Vorrat.
@@ -267,7 +274,7 @@ Rectangle {
         rowModel.keepInPlace(-1)
     }
     onWidthChanged: {
-        if (GraphicsInfo.api === GraphicsInfo.Software) scrollQuiet.restart()
+        _bewegt()
         if (!breiteRuhe.running) { root._breiteUebergeben(); breiteRuhe.start() }
         _reportTileLimit()
     }
@@ -447,7 +454,7 @@ Rectangle {
             const v = root.clampContentY(contentY)
             if (Math.abs(v - contentY) > 0.5) contentY = v
         }
-        onContentYChanged:      if (GraphicsInfo.api === GraphicsInfo.Software) scrollQuiet.restart()
+        onContentYChanged:      root._bewegt()
         onContentHeightChanged: _clampNow()
         onOriginYChanged:       _clampNow()
         onHeightChanged:        _clampNow()

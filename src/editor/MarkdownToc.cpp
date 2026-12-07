@@ -269,7 +269,8 @@ void MarkdownToc::geometryChange(const QRectF& neu, const QRectF& alt) {
         kopfAuslegen();
     }
     rollen(m_scroll);
-    update();
+    //  Nur verschoben (Teiler daneben): die Lage traegt Qts Knoten des Items, sonst baute jeder Schritt alle Texte neu.
+    if (neu.size() != alt.size()) update();
 }
 
 void MarkdownToc::wheelEvent(QWheelEvent* e) {

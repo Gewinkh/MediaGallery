@@ -49,6 +49,7 @@ struct Teil {
     qint64 bytes = 0;
     bool gesehen = false;
     bool roh = false;                   // im Zug ohne Grund gerastert, nicht pixelgleich: in Ruhe neu
+    QList<qreal> lage;
 };
 
 //  Transformknoten als Wurzel: neue Kinder eines schlichten Knotens zeichnete der Software-Renderer ohne die Lage.
@@ -76,6 +77,18 @@ qreal textBreite(const QTextLayout* tl, int erste, int letzte) {
     }
     //  Rand fuer Ueberhang kursiver Zeichen und Akzente.
     return b > 0 ? b + 2 : 0;
+}
+
+//  Lage der gerasterten Zeilen: nach einer neuen Umbruchbreite gilt ein Bild weiter, solange sie gleich bleibt. Der
+//  Versatz von cursorToX traegt die Ausrichtung (rechtslaeufige Zeilen ruecken mit der Breite).
+QList<qreal> zeilenLage(const QTextLayout* tl, int erste, int letzte) {
+    QList<qreal> l;
+    l.reserve(6 * (letzte - erste + 1));
+    for (int i = erste; i <= letzte; ++i) {
+        const QTextLine z = tl->lineAt(i);
+        l << z.textStart() << z.textLength() << z.y() << z.height() << z.naturalTextWidth() << z.cursorToX(z.textStart());
+    }
+    return l;
 }
 
 //  Wie Qts Software-Textknoten ueber drawGlyphRun: QTextLayout::draw rastert dieselben Glyphen bis 0,5 px versetzt.
@@ -297,13 +310,16 @@ void CodeViewport::pruefeAktiv() {
         for (const char* name : {"selectionStart", "selectionEnd", "color", "selectionColor", "selectedTextColor"})
             an(name, "readText()");
         for (const char* name : {"cursorRectangle", "cursorVisible", "cursorDelegate"}) an(name, "readCursor()");
-        //  Schrift und Umbruchbreite aendern die Glyphen, ohne dass sich Text oder Formate eines Blocks aendern.
+        //  Eine neue Breite bricht nur einen Teil der Bloecke anders um; die uebrigen Bilder prueft die Zeilenlage.
         m_conns << connect(m_text, &QQuickItem::widthChanged, this, [this] {
             if (!m_imZug) heapBewegung(true);
             m_imZug = true;
             m_zugRuhe.start();
-            neuerStand();
+            m_schmutz = true;
+            follow(true);
+            update();
         });
+        //  Die Schrift aendert die Glyphen, ohne dass sich Text oder Formate eines Blocks aendern.
         const int schrift = mo->indexOfProperty("font");
         if (schrift >= 0 && mo->property(schrift).hasNotifySignal())
             m_conns << connect(m_text, mo->property(schrift).notifySignal(), this,
@@ -408,6 +424,15 @@ void CodeViewport::setViewWidth(qreal v) {
     m_width = v;
     emit viewportChanged();
     follow(false);
+    //  Ein Zug liefert mehrere Schritte je Bild; jedes Neuauslegen dazwischen saehe niemand.
+    m_breiteFaellig = true;
+    polish();
+}
+
+void CodeViewport::updatePolish() {
+    if (!m_breiteFaellig) return;
+    m_breiteFaellig = false;
+    emit breiteFaellig();
 }
 
 //  Der Bereich rueckt erst nach, wenn die Sicht naeher als der halbe Vorlauf an seinen Rand kommt.
@@ -527,7 +552,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         if (!neu && pruefen)
             neu = t.revision != b.revision() || t.zeilen != n || !qFuzzyCompare(1 + t.hoehe, 1 + r.height())
                   || t.preeditPos != tl->preeditAreaPosition() || t.preedit != tl->preeditAreaText()
-                  || t.formate != tl->formats();
+                  || t.formate != tl->formats() || t.lage != zeilenLage(tl, erste, letzte);
         t.gesehen = true;
         const QRectF ziel(ecke, QSizeF(QSize(d1.x() - d0.x(), d1.y() - d0.y())) / dpr);
         if (!neu) {
@@ -570,6 +595,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         t.x1 = x1;
         t.rest = rest;
         t.roh = roh;
+        t.lage = zeilenLage(tl, erste, letzte);
         t.bytes = img.sizeInBytes();
         ++m_gebaut;
     }

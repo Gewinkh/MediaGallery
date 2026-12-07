@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 #include <QColor>
 #include <QElapsedTimer>
@@ -94,7 +95,6 @@ class MarkdownView : public QObject {
     //  waehlt damit zwischen beiden Breiten; so legt das Oeffnen nicht ein zweites Mal aus.
     Q_PROPERTY(qreal tocTargetWidth READ tocTargetWidth WRITE setTocTargetWidth NOTIFY targetWidthChanged)
     Q_PROPERTY(bool hasToc READ hasToc NOTIFY stateChanged)
-    Q_PROPERTY(int umbruchStand READ umbruchStand NOTIFY umbruchChanged)
     //  Hoehe des alten Dokuments, solange beim Einhaengen getauscht wird: die Rolle kappt ihren Stand sonst am Platzhalter.
     Q_PROPERTY(qreal haltHoehe READ haltHoehe NOTIFY haltHoeheChanged)
 
@@ -133,7 +133,6 @@ public:
     void setLayoutWidth(qreal w);
     //  Baut im Arbeitsfaden neu fuer `targetWidth`; bis dahin zeigt `MarkdownViewport` die Vorschau.
     Q_INVOKABLE void relayout();
-    int umbruchStand() const { return m_umbruchStand; }
     qreal haltHoehe() const { return m_haltHoehe; }
     const UmbruchVorschau* umbruch() const { return m_umbruch.stufen.isEmpty() ? nullptr : &m_umbruch; }
     void setUmbruch(UmbruchVorschau u);
@@ -146,6 +145,10 @@ public:
     static bool taskDone(const QTextBlock& b) {
         return (b.blockFormat().marker() == QTextBlockFormat::MarkerType::Checked) != (b.userState() == 1);
     }
+    //  Nur fuer Tests: 0/1 erzwingt Qts bzw. die eigene Toenung (`RenderStyle::eigeneToenung`), -1 = nach Backend.
+    static inline int s_toenungTest = -1;
+    //  Toenungen und deckende Gitterflaechen selbst als Bild mit Alphakanal zeichnen: nur auf dem Software-Backend.
+    static bool eigeneToenung();
     //  { kind: details|anchor|file|url|none, id, position, path, url }; relativ gilt ab dem Ordner der Datei.
     Q_INVOKABLE QVariantMap resolveLink(const QString& href) const;
     Q_INVOKABLE bool copyCode(int index) const;
@@ -195,7 +198,6 @@ private:
     qreal m_layoutWidth = 0;
     qreal m_tocTargetWidth = 0;
     UmbruchVorschau m_umbruch;
-    int m_umbruchStand = 0;
     qreal m_haltHoehe = 0;
     MarkdownCodeBoxes m_boxes;
     QList<md::TableGrid> m_grids;
@@ -233,6 +235,10 @@ private:
     QList<MarkdownCodeBoxes::Box> m_kaesten;
     void kaestenAbbilden(bool neu);
     int anchorPosition(const QString& name) const;
+    //  Rueckfallschriften je Faden: im GUI-Faden vorgewaermt, bevor die Sicht die Zeichen zeichnet.
+    QList<std::pair<QFont, QString>> m_waerme;
+    bool m_waermeLaeuft = false;
+    void waermeSchritt();
 };
 
 // Tabellenlinien und Zitatbalken der Ansicht unter EINEM Knoten, nur nahe dem Sichtfenster. Liegt deckungsgleich auf der TextEdit.
@@ -279,6 +285,7 @@ private:
     QColor m_color, m_kopfFarbe;
     QList<QPair<QRectF, bool>> m_balken;   // Rechteck, Hinweiskasten
     QColor m_quoteColor, m_accent;
+    bool m_deckelFaellig = false;
 
     void rebuild(bool erzwungen);
 };
@@ -341,18 +348,26 @@ private:
         QPointF pos;
         int nummer;
         QTextLayout* tl = nullptr;   // Vorschau; sonst das Blocklayout
+        quint64 lage = 0;            // Nummer des Vorschau-Layouts: ein gebauter Teil passt nur zu genau diesem
     };
     //  Breitenvorschau: Abschnitte um den Anker, fuer die neue Breite gebrochen. Ein Abschnitt ist ein Block, eine
     //  Tabellenzeile, deren Spalten mitfliessen, oder eine ganze starre Tabelle; Bilder und feste Zeilen ruecken nur.
+    //  Ein gebrochenes Vorschau-Layout und der Bereich von `dw`, in dem sein Umbruch gleich bliebe.
+    struct Gebrochen {
+        std::unique_ptr<QTextLayout> tl;
+        std::optional<QTextBoundaryFinder> grenzen;   // Umbruchstellen von `tl`, breitenunabhaengig
+        qreal lo = 0, hi = 0;
+        quint64 nr = 0;
+    };
     struct Zelle {
         QTextBlock block;
-        std::unique_ptr<QTextLayout> tl;
+        Gebrochen g;
         QPointF versatz;   // zur Oberkante des Abschnitts
     };
     struct Abschnitt {
         QTextBlock erster, letzter;
         qreal altOben = 0, altUnten = 0, neuOben = 0, neuHoehe = 0;
-        std::unique_ptr<QTextLayout> tl;
+        Gebrochen g;
         std::vector<Zelle> zellen;
         const QTextTable* tabelle = nullptr;
     };
@@ -364,6 +379,8 @@ private:
         bool fliesst = false;
     };
     std::deque<Abschnitt> m_abschnitte;
+    std::unordered_map<int, Gebrochen> m_vorrat;   // nur waehrend des Neuaufbaus: Layouts der alten Abschnitte nach Blocknummer
+    quint64 m_lageNr = 0;
     QHash<const QTextTable*, Tabelle> m_tabellen;
     int m_ankerPos = -1;       // Zeichen, dessen Zeile oben in der Vorschau bei m_ankerY steht
     qreal m_ankerY = 0;
@@ -404,7 +421,8 @@ private:
     void vorschauSammle(const md::RenderedDocument& doc);
     Abschnitt abschnitt(const md::RenderedDocument& doc, const QTextBlock& b, qreal dw);
     const Tabelle& tabelle(const QTextTable* t, qreal dw);
-    Abschnitt tabellenZeile(const md::RenderedDocument& doc, const QTextTable* t, const Tabelle& tab, int zeile) const;
+    Abschnitt tabellenZeile(const md::RenderedDocument& doc, const QTextTable* t, const Tabelle& tab, int zeile);
+    Gebrochen brechen(const QTextBlock& b, bool zelle, qreal dw);
     void ankerSetzen(const md::RenderedDocument& doc, qreal y, const UmbruchVorschau* bisher);
     qreal zeileOben(const md::RenderedDocument& doc, int pos) const;
 };

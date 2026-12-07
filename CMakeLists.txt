@@ -213,8 +213,6 @@ add_library(mg_lib STATIC
     src/core/FolderImages.cpp
     src/core/FolderImages.h
     src/core/ISettings.h
-    src/core/JsonStorage.cpp
-    src/core/JsonStorage.h
     src/core/MGAudioList.cpp
     src/core/MGAudioList.h
     src/core/MGEditBin.cpp
@@ -443,6 +441,8 @@ add_library(mg_lib STATIC
     src/table/TableWriter.cpp
     src/table/TableWriter.h
 
+    src/tags/JsonStorage.cpp
+    src/tags/JsonStorage.h
     src/tags/TagCategory.h
     src/tags/TagController.cpp
     src/tags/TagController.h

@@ -12,7 +12,7 @@
 
 #include <memory>
 
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include "tags/TagCategory.h"
 #include "tags/TagUndoMark.h"
 #include "tags/TagUndoStack.h"

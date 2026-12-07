@@ -214,6 +214,11 @@ Item {
         interval: 600
         onTriggered: { if (syntax.loading) restart(); else root._haltZeile = -1 }
     }
+    //  Rollt der Mensch selbst, gilt seine Stelle: jede nachgetragene Hoehe zoege ihn sonst zurueck auf die Zielzeile.
+    function _haltLoesen() {
+        root._haltZeile = -1
+        zeileHalten.stop()
+    }
     function showSourceLine(line) {
         root._haltZeile = line
         zeileHalten.restart()
@@ -273,10 +278,15 @@ Item {
     // Platzhalter erst nach kurzer Ladezeit: eine kleine Datei ist vorher fertig und soll nicht aufblitzen. Er geht im
     // selben Ereignis aus, in dem `onLoaded` den Text einhaengt, also im selben Bild.
     property bool _platzhalter: false
+    //  Liegt eine andere Sicht darueber, bis der Text da ist: kein Platzhalter, kein Lauflicht, das niemand sieht.
+    property bool verdeckt: false
+    readonly property bool laedt: syntax.loading
+    //  Nach dem Einhaengen des geladenen Texts, wenn Lage und Zielzeile stehen.
+    signal eingehaengt()
     Timer {
         id: platzhalterUhr
         interval: 150
-        onTriggered: root._platzhalter = syntax.loading
+        onTriggered: root._platzhalter = syntax.loading && !root.verdeckt
     }
     Connections {
         target: syntax
@@ -293,6 +303,7 @@ Item {
             root._loading = false
             root._randAngleichen(false)
             if (root._haltZeile >= 0) root._zeigeZeile(root._haltZeile)
+            root.eingehaengt()
         }
     }
 
@@ -362,7 +373,9 @@ Item {
         visible: Editor.lineNumbers
         anchors { left: parent.left; top: parent.top; topMargin: root.topInset
                   bottom: statusBar.top }
-        width: visible ? requiredWidth : 0
+        //  Nicht `visible`: das ist auch falsch, solange die ganze Flaeche verdeckt ist - der Text wurde dann breiter
+        //  und brach die Datei verdeckt und beim Zeigen noch einmal um.
+        width: Editor.lineNumbers ? requiredWidth : 0
         z: 2
 
         document: editor.textDocument
@@ -409,18 +422,33 @@ Item {
     Connections {
         target: syntax
         function onLayoutShifted(ab, um) {
-            if (flick.contentY - editor.y - editor.topPadding >= ab - 0.5) flick.contentY += um
+            //  Solange die Zielzeile gilt, setzt allein sie die Lage: Ruecken obendrauf zaehlte doppelt, sobald die
+            //  Hoehenmeldung dazwischen schon neu gesetzt hatte (Zeile 1574 landete auf 1545).
+            if (root._haltZeile >= 0) { root._zeigeZeile(root._haltZeile); return }
+            const kante = ab - 0.5 + editor.y + editor.topPadding
+            if (flick.contentY < kante) return
+            //  Eine laufende Radanimation schriebe im naechsten Bild ihre alte Bahn: das Ziel wandert mit.
+            if (scrollAnim.running) {
+                const ziel = scrollAnim.to >= kante ? scrollAnim.to + um : scrollAnim.to
+                flick.contentY += um
+                scrollAnim.from = flick.contentY
+                scrollAnim.to = ziel
+                scrollAnim.restart()
+                return
+            }
+            flick.contentY += um
         }
+    }
+    Connections {
+        target: flick
+        function onContentYChanged() { codeSicht._obenMelden() }
+    }
+    Connections {
+        target: editor
+        function onYChanged() { codeSicht._obenMelden() }
     }
     // Als verdeckter Rohtext bekam die Fläche keine Breite; beim Zeigen bricht sie gleich um statt nach der Pause.
     onVisibleChanged: if (visible) Qt.callLater(root._umbruchSetzen)
-    Connections {
-        target: flick
-        function onWidthChanged() {
-            if (root._wrap && !syntax.steppedLayout && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
-            else root._umbruchSetzen()
-        }
-    }
 
     readonly property real _textHoehe:
         foldBar.hasRegions && foldBar.documentHeight > 0
@@ -501,10 +529,11 @@ Item {
     TextFoldBar {
         id: foldBar
         objectName: "textFoldBar"
-        visible: Editor.folding && Editor.lineNumbers && (hasRegions || syntax.foldHint)
+        readonly property bool gezeigt: Editor.folding && Editor.lineNumbers && (hasRegions || syntax.foldHint)
+        visible: gezeigt
         anchors { left: gutter.right; top: parent.top; topMargin: root.topInset
                   bottom: statusBar.top }
-        width: visible ? requiredWidth : 0
+        width: gezeigt ? requiredWidth : 0
         z: 2
 
         document: editor.textDocument
@@ -559,7 +588,7 @@ Item {
         visible: root.showMap
         anchors { right: parent.right; top: parent.top; topMargin: root.topInset
                   bottom: statusBar.top }
-        width: visible ? root._kartenBreite : 0
+        width: root.showMap ? root._kartenBreite : 0
         z: 2
 
         document: editor.textDocument
@@ -575,7 +604,7 @@ Item {
         borderColor: Qt.rgba(Editor.gutterText.r, Editor.gutterText.g,
                              Editor.gutterText.b, 0.25)
 
-        onScrollRequested: function (ziel) { flick.contentY = ziel }
+        onScrollRequested: function (ziel) { root._haltLoesen(); flick.contentY = ziel }
     }
 
     // Lauflicht über den Platzhalterzeilen: es lädt, nichts hängt. Bewegt wird nur dieser Streifen, die Balken malen
@@ -721,14 +750,22 @@ Item {
 
             // Zeichnet den Text im Software-Backend selbst; sonst bleibt es leer und Qt zeichnet.
             CodeViewport {
+                id: codeSicht
                 objectName: "codeViewport"
                 anchors.fill: parent
                 textItem: editor
                 backgroundColor: Editor.background
-                viewTop: flick.contentY - editor.y
+                //  Gesetzt statt gebunden: das Melden der Sicht legt aus, das Ruecken schiebt contentY noch im Setzen weiter,
+                //  und Qt verwarf diese zweite Auswertung als Schleife - die Sicht blieb um den Schub zurueck.
+                function _obenMelden() { viewTop = flick.contentY - editor.y }
+                Component.onCompleted: _obenMelden()
                 viewHeight: flick.height
                 viewLeft: flick.contentX - editor.x
                 viewWidth: flick.width
+                onBreiteFaellig: {
+                    if (root._wrap && !syntax.steppedLayout && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
+                    else root._umbruchSetzen()
+                }
             }
             wrapMode: root._wrap ? TextEdit.Wrap : TextEdit.NoWrap
             color: Editor.text
@@ -824,6 +861,7 @@ Item {
         objectName: "textScrollV"
         anchors { top: flick.top; bottom: flick.bottom; right: minimap.left }
         policy: ScrollBar.AsNeeded
+        onPressedChanged: if (pressed) root._haltLoesen()
     }
     ScrollBar {
         id: waagerecht
@@ -1153,6 +1191,7 @@ Item {
                 wheel.accepted = true
                 return
             }
+            root._haltLoesen()
             var maxY = Math.max(0, flick.contentHeight - flick.height)
             if (maxY <= 0) { wheel.accepted = true; return }
             var raw = (wheel.angleDelta.y !== 0)

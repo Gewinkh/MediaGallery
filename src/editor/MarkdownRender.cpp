@@ -6,11 +6,16 @@
 #include <algorithm>
 #include <QAbstractTextDocumentLayout>
 #include <QFontMetricsF>
+#include <QGlyphRun>
 #include <QTextLayout>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QRawFont>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextFrame>
@@ -19,6 +24,8 @@
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 
 namespace mg::editor::md {
 namespace {
@@ -841,7 +848,8 @@ void Builder::farbbereiche() {
             if (f == geteilt.end()) {
                 QTextCharFormat neu;
                 neu.setForeground(QColor::fromRgba(vorne));
-                if (qAlpha(hinten)) neu.setBackground(QColor::fromRgba(hinten));
+                if (qAlpha(hinten) && m_st.eigeneToenung) neu.setProperty(kHintergrund, uint(hinten));
+                else if (qAlpha(hinten)) neu.setBackground(QColor::fromRgba(hinten));
                 f = geteilt.insert(key, neu);
             }
             const int start = frag.position() - b.position();
@@ -931,6 +939,72 @@ void layoutAbschliessen(QTextDocument& doc, const std::atomic<bool>* abort) {
         QTextLayout* tl = b.layout();
         tl->setFont(tl->font());
     }
+}
+
+//  Qt sucht Rueckfallschriften je Faden neu (bis 35 ms je Zeichen): im Arbeitsfaden sammeln, im GUI-Faden vorwaermen.
+QList<std::pair<QFont, QString>> rueckfallZeichen(const QTextDocument& doc) {
+    struct Schrift {
+        QFont font;
+        QRawFont roh;
+        QHash<char32_t, bool> fehlt;
+        QString zeichen;
+    };
+    std::vector<Schrift> schriften;
+    const QFont grund = doc.defaultFont();
+    const auto eintrag = [&](const QFont& f) -> Schrift& {
+        for (Schrift& s : schriften)
+            if (s.font == f) return s;
+        schriften.push_back({f, QRawFont::fromFont(f), {}, {}});
+        return schriften.back();
+    };
+    for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
+        const QString t = b.text();
+        const auto* p = reinterpret_cast<const char16_t*>(t.constData());
+        if (std::all_of(p, p + t.size(), [](char16_t c) { return c < 0x80; })) continue;
+        const QList<QTextLayout::FormatRange> formate = b.layout() ? b.layout()->formats() : QList<QTextLayout::FormatRange>();
+        const int start = b.position();
+        for (auto it = b.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fr = it.fragment();
+            const QFont basis = fr.charFormat().font().resolve(grund);
+            const qsizetype ab = fr.position() - start, ende = ab + fr.length();
+            for (qsizetype i = ab; i < ende && i < t.size(); ++i) {
+                char32_t c = t.at(i).unicode();
+                const qsizetype von = i;
+                if (QChar::isHighSurrogate(c) && i + 1 < t.size() && t.at(i + 1).isLowSurrogate())
+                    c = QChar::surrogateToUcs4(char16_t(c), t.at(++i).unicode());
+                if (c < 0x80) continue;
+                QFont f = basis;
+                for (const QTextLayout::FormatRange& r : formate)
+                    if (von >= r.start && von < r.start + r.length) f = r.format.font().resolve(basis);
+                Schrift& s = eintrag(f);
+                auto fehlt = s.fehlt.constFind(c);
+                if (fehlt != s.fehlt.cend()) continue;
+                const bool ohne = !s.roh.supportsCharacter(c);
+                s.fehlt.insert(c, ohne);
+                if (ohne) s.zeichen += QString::fromUcs4(&c, 1);
+            }
+        }
+    }
+    QList<std::pair<QFont, QString>> aus;
+    for (Schrift& s : schriften)
+        if (!s.zeichen.isEmpty()) aus.append({s.font, std::move(s.zeichen)});
+    return aus;
+}
+
+bool rueckfallWaermen(QList<std::pair<QFont, QString>>& vorrat, int ms) {
+    QElapsedTimer uhr;
+    uhr.start();
+    while (!vorrat.isEmpty() && uhr.elapsed() < ms) {
+        auto& [schrift, zeichen] = vorrat.first();
+        const qsizetype n = zeichen.size() > 1 && zeichen.at(0).isHighSurrogate() ? 2 : 1;
+        QTextLayout l(zeichen.left(n), schrift);
+        l.beginLayout();
+        l.createLine();
+        l.endLayout();
+        zeichen.remove(0, n);
+        if (zeichen.isEmpty()) vorrat.removeFirst();
+    }
+    return !vorrat.isEmpty();
 }
 
 int sourceLineAt(const RenderedDocument& doc, int position) {
@@ -1042,7 +1116,10 @@ qreal vorschauBrechen(QTextLayout& tl, const QTextBlock& b, qreal dw) {
     const QTextLine erste = alt->lineAt(0);
     const QTextLine folge = alt->lineCount() > 1 ? alt->lineAt(1) : erste;
     qreal y = erste.y();
-    tl.beginLayout();
+    //  Schon gebrochen: clearLayout behaelt die geformten Glyphen, beginLayout formte alles neu (8x teurer, Zeilen gleich).
+    const bool neu = tl.lineCount() == 0;
+    if (neu) tl.beginLayout();
+    else tl.clearLayout();
     for (int i = 0;; ++i) {
         QTextLine z = tl.createLine();
         if (!z.isValid()) break;
@@ -1052,8 +1129,84 @@ qreal vorschauBrechen(QTextLayout& tl, const QTextBlock& b, qreal dw) {
         z.setPosition(QPointF(vorbild.x(), y));
         y += z.height();
     }
-    tl.endLayout();
+    if (neu) tl.endLayout();
     return tl.boundingRect().height();
+}
+
+namespace {
+// Wie weit die Tinte des letzten sichtbaren Zeichens ueber seinen Vorschub ragt: Qt rechnet das zur Zeile, ein "/"
+// oder "▸" am Ende passte sonst rechnerisch und brach doch um.
+qreal ueberhang(const QTextLine& z, const QString& t) {
+    const int ende = z.textStart() + z.textLength();
+    int p = ende;
+    while (p > z.textStart() && t[p - 1].isSpace()) --p;
+    if (p == z.textStart()) return 0;
+    --p;
+    if (p > z.textStart() && t[p].isLowSurrogate()) --p;
+    qreal h = 0;
+    for (const QGlyphRun& lauf : z.glyphRuns(p, ende - p)) {
+        const QList<quint32> g = lauf.glyphIndexes();
+        const QList<QPointF> vor = lauf.rawFont().advancesForGlyphIndexes(g);
+        for (qsizetype k = 0; k < g.size() && k < vor.size(); ++k)
+            h = qMax(h, lauf.rawFont().boundingRect(g[k]).right() - vor[k].x());
+    }
+    return h;
+}
+}  // namespace
+
+//  Bereich [lo, hi) von `dw`, in dem `tl` dieselben Zeilen behielte: Qt formt bei jedem Umbruch neu, nur Auslassen spart.
+//  Gieriger Umbruch: eine Zeile bleibt, solange ihr Inhalt passt und das erste Wort der naechsten nicht dazupasst.
+//  Qt bricht auch hinter jedem Leerraum, wo der Zeilen-Grenzfinder keine Stelle sieht ("the .bak"): das Wort endet
+//  am ersten Leerraum. Ein Pixel Luft fuer Qts Festkomma; nur links ausgerichtet und ohne Rechts-nach-links-Text,
+//  sonst haengt die Lage der Zeichen selbst an der Breite. Gegen frisch gebrochene Layouts geprueft (`tst_markdown`).
+//  `grenzen` haengt nur am Text: der Aufrufer bewahrt ihn mit `tl` auf, gebaut erst ab der zweiten Zeile.
+std::pair<qreal, qreal> vorschauSpanne(const QTextLayout& tl, const QTextBlock& b, qreal dw,
+                                       std::optional<QTextBoundaryFinder>& grenzen) {
+    const qreal danach = std::nextafter(dw, std::numeric_limits<qreal>::infinity());
+    const std::pair<qreal, qreal> nurHier{dw, danach};
+    const QTextLayout* alt = b.layout();
+    if (!alt || alt->lineCount() == 0 || tl.lineCount() == 0) return nurHier;
+    const QTextOption o = tl.textOption();
+    if (o.flags() & QTextOption::IncludeTrailingSpaces || o.textDirection() == Qt::RightToLeft
+        || o.alignment() & (Qt::AlignRight | Qt::AlignHCenter | Qt::AlignJustify))
+        return nurHier;
+    const QString t = tl.text();
+    for (const QChar c : t) {
+        if (c.unicode() < 0x0590 && c != QChar::SoftHyphen) continue;
+        const QChar::Direction d = c.direction();
+        if (d == QChar::DirR || d == QChar::DirAL || d == QChar::DirRLE || d == QChar::DirRLO || d == QChar::DirRLI
+            || c == QChar::SoftHyphen)
+            return nurHier;
+    }
+    constexpr qreal kLuft = 1;
+    const qreal breite0 = alt->lineAt(0).width();
+    const qreal breite1 = alt->lineCount() > 1 ? alt->lineAt(1).width() : breite0;
+    qreal lo = -std::numeric_limits<qreal>::infinity();
+    qreal hi = std::numeric_limits<qreal>::infinity();
+    for (int i = 0; i < tl.lineCount(); ++i) {
+        const QTextLine z = tl.lineAt(i);
+        const qreal basis = i == 0 ? breite0 : breite1;
+        const qreal n = z.naturalTextWidth();
+        const qreal ue = ueberhang(z, t);
+        lo = qMax(lo, n + ue + kLuft - basis);
+        if (i + 1 == tl.lineCount()) break;
+        const QTextLine folge = tl.lineAt(i + 1);
+        const int s = folge.textStart();
+        if (!grenzen) grenzen.emplace(QTextBoundaryFinder::Line, t);
+        grenzen->setPosition(s);
+        if (!grenzen->isAtBoundary() && !(s > 0 && t[s - 1].isSpace())) return nurHier;
+        const int zeilenEnde = s + folge.textLength();
+        int e = int(grenzen->toNextBoundary());
+        if (e < 0 || e > zeilenEnde) e = zeilenEnde;
+        for (int k = s; k < e; ++k)
+            if (t[k].isSpace()) {
+                e = k;
+                break;
+            }
+        hi = qMin(hi, n - ue + folge.cursorToX(e) - folge.cursorToX(s) - kLuft - basis);
+    }
+    //  Bei `dw` selbst stimmt der Umbruch immer; der wahre Bereich ist zusammenhaengend und enthaelt beides.
+    return {qMin(lo, dw), qMax(hi, danach)};
 }
 
 namespace {
@@ -1213,9 +1366,10 @@ void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF
             kopf->append(QRectF(links + kTableLine, oben, breite - 2 * kTableLine, pixel(g.rows[1]) - oben));
         }
         if (g.slim) continue;
-        //  Senkrechte nur ueber den beruehrten Teil: eine lange Tabelle reicht weit ueber das Fenster hinaus.
-        const qreal oben = qMax(pixel(g.rows.first()), von);
-        const qreal ende = qMin(pixel(g.rows.last()) + kTableLine, bis);
+        //  Senkrechte nur ueber den beruehrten Teil: eine lange Tabelle reicht weit ueber das Fenster hinaus. Auf ganze
+        //  Pixel nach aussen gekappt, die Kante liegt ausserhalb des Sichtbaren (`MarkdownGrid` zeichnet sie dann als Bild).
+        const qreal oben = qMax(pixel(g.rows.first()), std::floor(von));
+        const qreal ende = qMin(pixel(g.rows.last()) + kTableLine, std::ceil(bis));
         for (const qreal x : g.cols) out.append(QRectF(pixel(x), oben, kTableLine, ende - oben));
     }
 }

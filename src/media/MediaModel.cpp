@@ -4,7 +4,7 @@
 
 #include "core/EditSidecar.h"
 #include "core/AppSettings.h"
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include "core/Strings.h"
 #include "media/MediaProxyModel.h"
 #include "tags/TagCategory.h"
@@ -43,6 +43,14 @@ static const bool kLogThumbs = qEnvironmentVariableIntValue("MG_LOG_THUMBS") == 
 static const bool kLogFill = qEnvironmentVariableIntValue("MG_LOG_FILL") == 1;
 
 namespace {
+
+// Ordner OHNE Sidecar sind der Normalfall: dann wird `fileName()` gar nicht erst
+// gerufen - bei 300 Dateien 300 Allokationen weniger.
+void uebernehmeTags(const JsonStorage& st, QVector<MediaItem>& items) {
+    if (!st.hasFileMeta()) return;
+    for (auto& item : items)
+        if (const QStringList* tags = st.tagsFor(item.fileName())) item.tags = *tags;
+}
 
 // Ein Verzeichnis kann Zehntausende Eintraege haben - auf dem GUI-Thread waere
 // das ein Ruckler je sichtbarer Ordnerkachel.
@@ -638,7 +646,7 @@ void MediaModel::feedChunk(bool firstChunk) {
     // Aus dem Sidecar DIESES Bereichs - nur so tragen die Dateien eines
     // Unterordners ihre echten Zuordnungen statt der eines Namensvetters.
     if (JsonStorage* st = storageForScope(scope)) {
-        st->applyToItems(batch);
+        uebernehmeTags(*st, batch);
         for (auto& item : batch) {
             if (item.isFolder()) continue;
             const QString name = item.fileName();
@@ -1599,7 +1607,7 @@ void MediaModel::appendRowFor(const QString& filePath) {
 
     QVector<MediaItem> batch{ item };
     if (JsonStorage* st = storageForScope(scope)) {
-        st->applyToItems(batch);
+        uebernehmeTags(*st, batch);
         const QString name = batch.first().fileName();
     }
 
@@ -3009,7 +3017,7 @@ void MediaModel::applyListing(const FolderListing& stand) {
     }
 
     if (!neu.isEmpty()) {
-        if (JsonStorage* st = storageForScope(0)) st->applyToItems(neu);
+        if (JsonStorage* st = storageForScope(0)) uebernehmeTags(*st, neu);
         const int first = m_items.size();
         beginInsertRows(QModelIndex(), first, first + neu.size() - 1);
         for (auto& item : neu) {

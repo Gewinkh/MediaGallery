@@ -33,7 +33,7 @@
 #include "app/PaneHost.h"
 #include "tags/TagController.h"
 #include "media/FolderService.h"
-#include "core/JsonStorage.h"
+#include "tags/JsonStorage.h"
 #include "tags/TagManager.h"
 #include "app/AppController.h"
 #include "app/DesktopEntry.h"

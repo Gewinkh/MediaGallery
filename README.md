@@ -137,15 +137,10 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Fix**: **Text editor**: Fixed initial scrolling stutters and an OpenGL crash when switching Markdown files to editable text.
-- **Improvement**: **Markdown**: PDF export is about a third faster, and changing export options no longer causes unnecessary delays.
-- **Fix**: **PDF**: Re-exported files now display their own page previews instead of outdated ones.
-- **New**: **Markdown**: Task lists can now be checked directly in the formatted view, with changes saved to the file immediately.
-- **New**: **Markdown**: Added two table styles (*Slim* and *Full*), styled quotes and callouts, and an interactive *On this page* table of contents.
-- **Change**: **Markdown**: Metadata is now displayed as compact label and value rows instead of a card.
-- **Fix**: **Markdown**: Inline HTML details elements no longer hide the content that follows them.
-- **Improvement**: **Text editor and Gallery**: Split resizing is smoother in software mode, including with large files and image previews.
-- **Fix**: **Text editor**: The system's monospace font is now used consistently instead of an incorrect fallback font.
+- **Improvement**: **Markdown**: Dragging the split divider with large formatted files open is about 15 % smoother. Paragraphs that re-wrap no longer measure their letters again. Resizing large Markdown files also uses up to 40 % less CPU, with smoother scrolling when special characters or non-Latin text appear.
+- **Improvement**: **Gallery**: Scrolling with the software renderer uses about 5 % less CPU. Dragging the split divider no longer affects thumbnails in galleries hidden behind an open file.
+- **Improvement**: **Split view and sliders**: Dragging the split divider or volume, equalizer and design sliders no longer saves settings on every step. Moving the divider with two large Markdown files open is about 40 % smoother.
+- **Improvement**: **Text editor**: Resizing split views with large text files is about twice as smooth. Large Markdown files switch to editable text about three times faster, and scrolling remains stable after resizing.
 
 ---
 
