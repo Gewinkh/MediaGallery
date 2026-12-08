@@ -2,6 +2,7 @@
 #include "core/SearchPattern.h"
 #include "editor/SyntaxPalette.h"
 
+#include <QByteArray>
 #include <QFont>
 #include <QObject>
 #include <QPointer>
@@ -14,12 +15,19 @@
 #include <QQuickTextDocument>
 
 #include <atomic>
+#include <initializer_list>
 #include <memory>
 
 // Der Anschluss an Qts Dokumentmodell - alles Fachliche liegt GUI-frei daneben.
 // highlightBlock faerbt nur geaenderte Bloecke; ein Tastendruck kostet genau einen,
 // das volle Faerben ~5 us je Zeile. Eine Instanz je Kachel, kein Singleton.
 namespace mg::editor {
+
+//  Zeichnet die Schrift Zeilen bis U+02AF ohne HarfBuzz pixelgleich? Nur Festbreite, deren Schnitte und Rueckfaelle
+//  keine Ligatur- und Kerning-Merkmale tragen und deren Probe in Glyphen und Lagen gleich ausfaellt; je Schrift gemerkt.
+bool formungEntbehrlich(const QFont& schrift);
+//  Fuehrt die Merkmalsliste des GSUB/GPOS-Tisches eines der Merkmale? Ein abgeschnittener Tisch zaehlt als ja.
+bool hatMerkmal(const QByteArray& tisch, std::initializer_list<const char*> merkmale);
 
 class Highlighter : public QSyntaxHighlighter {
     Q_OBJECT
@@ -30,7 +38,8 @@ public:
     void setLanguageId(const QString& id);
     void setPalette(const SyntaxPalette& p);
     QString languageId() const { return m_languageId; }
-
+    //  Nach einem Schriftwechsel: faellt die Entscheidung ohne Formung anders aus, wird alles neu gefaerbt.
+    Q_SLOT void schriftPruefen();
 
 protected:
     void highlightBlock(const QString& text) override;
@@ -41,7 +50,16 @@ private:
     //  Fertige Formate je Token-Klasse: `QTextCharFormat` bei JEDEM Block neu
     //  zu bauen waere die teuerste Zeile des ganzen Wegs.
     QTextCharFormat m_formats[int(Tok::Count)];
+    //  Dieselben mit PreferNoShaping, dazu eines fuer die Luecken: so formt Qt sichere Zeilen nicht bei jedem Umbruch neu.
+    QTextCharFormat m_schlicht[int(Tok::Count)];
+    QTextCharFormat m_grundSchlicht;
+    QFont m_schrift;
+    bool  m_geprueft = false;
+    bool  m_ohneFormung = false;
+    //  MG_EDITOR_SCHLICHT=0 formt jede Zeile wie vorher (Vergleichslaeufe).
+    const bool m_schlichtErlaubt;
     void rebuildFormats();
+    bool schriftErlaubt();
 };
 
 struct LadeUebergabe;

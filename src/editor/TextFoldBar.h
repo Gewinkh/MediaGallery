@@ -108,6 +108,7 @@ protected:
     void mousePressEvent(QMouseEvent* e) override;
 
 private:
+    void grundUebernehmen();
     QTextDocument* doc() const;
 public:
     void neuErfassen();                 // Bereiche neu einlesen

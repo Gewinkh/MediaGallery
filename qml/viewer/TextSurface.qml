@@ -682,7 +682,8 @@ Item {
             z: -1
             x: 0
             y: flick.contentY
-            width: Math.max(flick.width, flick.contentWidth)
+            //  In 256-px-Stufen: jede Groessenaenderung legt Qts Zeichenflaeche neu an, im Teiler-Zug je Bild.
+            width: Math.ceil(Math.max(flick.width, flick.contentWidth) / 256) * 256
             height: flick.height
 
             document: editor.textDocument
@@ -1108,7 +1109,8 @@ Item {
             color: Qt.rgba(1, 0.72, 0.45, 1)
             font.pixelSize: 11
             elide: Text.ElideRight
-            width: Math.min(implicitWidth, statusBar.width * 0.6)
+            //  Verborgen ohne Breitenbindung: der lange Hinweis wurde sonst bei jedem Teilerschritt neu gekuerzt.
+            width: visible ? Math.min(implicitWidth, statusBar.width * 0.6) : 0
         }
     }
 

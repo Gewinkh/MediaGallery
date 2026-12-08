@@ -26,6 +26,7 @@ constexpr int kSpalten = 90;
 TextMinimap::TextMinimap(QQuickItem* parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
     setAntialiasing(false);   // Balken von wenigen Pixeln - Glaettung macht Matsch
+    grundUebernehmen();
 }
 
 QTextDocument* TextMinimap::doc() const {
@@ -86,7 +87,15 @@ void TextMinimap::setTopPadding(qreal v) {
 }
 void TextMinimap::setBackgroundColor(const QColor& c) {
     if (c == m_background) return;
-    m_background = c; emit styleChanged(); update();
+    m_background = c;
+    grundUebernehmen();
+    emit styleChanged(); update();
+}
+//  Qt fuellt das Bild vor paint() ohnehin mit fillColor: ein deckender Grund geht dorthin, paint() fuellt nicht noch
+//  einmal. opaquePainting bleibt aus: die Verdeckungsrechnung des Software-Renderers kostete mehr als sie sparte.
+void TextMinimap::grundUebernehmen() {
+    const bool deckend = m_background.alpha() == 255;
+    setFillColor(deckend ? m_background : QColor(Qt::transparent));
 }
 void TextMinimap::setTextColor(const QColor& c) {
     if (c == m_textColor) return;
@@ -189,7 +198,7 @@ void TextMinimap::setProblemColor(const QColor& c) {
 }
 
 void TextMinimap::paint(QPainter* p) {
-    p->fillRect(QRectF(0, 0, width(), height()), m_background);
+    if (m_background.alpha() != 255) p->fillRect(QRectF(0, 0, width(), height()), m_background);
     if (m_borderColor.alpha() > 0)
         p->fillRect(QRectF(0, 0, 1, height()), m_borderColor);
 

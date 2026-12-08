@@ -19,9 +19,14 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QVarLengthArray>
 #include <QtMath>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <unordered_map>
+#include <vector>
 
 namespace mg::editor {
 
@@ -52,14 +57,192 @@ struct Teil {
     QList<qreal> lage;
 };
 
+inline uint byteMul(uint x, uint a) {
+    quint64 t = ((quint64(x) | (quint64(x) << 24)) & 0x00ff00ff00ff00ffULL) * a;
+    t = (t + ((t >> 8) & 0x00ff00ff00ff00ffULL) + 0x0080008000800080ULL) >> 8;
+    t &= 0x00ff00ff00ff00ffULL;
+    return uint(t) | uint(t >> 24);
+}
+
+//  Glyphen fuer das Rastern im Zug: Qts drawGlyphRun mischt jedes Pixel einzeln (alphaPenBlt, 15 % eines Zugs). Hier
+//  liegen Qts eigene Masken je Glyphe und Teilstelle bereit und werden wie bei Qt auf durchsichtigen Grund gemischt.
+class GlyphMasken {
+public:
+    //  false: diese Schrift oder Glyphe zeichnet Qt (Probe ungleich, etwa LCD-Glyphen oder ein anderer Rasterer).
+    bool zeichne(QImage& img, QPointF ursprung, const QGlyphRun& run, const QColor& farbe) {
+        const QList<quint32> gi = run.glyphIndexes();
+        if (gi.isEmpty()) return true;
+        const qreal dpr = img.devicePixelRatio();
+        if (dpr != m_dpr || m_masken.size() > 8192) {
+            m_masken.clear();
+            if (dpr != m_dpr) m_schriften.clear();
+            m_dpr = dpr;
+        }
+        const QRawFont f = run.rawFont();
+        int nr = -1;
+        for (qsizetype i = 0; i < m_schriften.size() && nr < 0; ++i)
+            if (m_schriften[i].f == f) nr = int(i);
+        if (nr < 0) {
+            nr = int(m_schriften.size());
+            m_schriften.append({f, Probe::offen});
+        }
+        //  Geprueft wird an der ersten Glyphe mit Tinte; ein Lauf aus Leerzeichen zeichnet ohnehin nichts.
+        for (qsizetype k = 0; k < gi.size() && m_schriften[nr].probe == Probe::offen; ++k)
+            if (maske(nr, gi[k], 0).w > 0) m_schriften[nr].probe = probe(nr, gi[k]) ? Probe::gut : Probe::qt;
+        if (m_schriften[nr].probe == Probe::qt) return false;
+        return mische(img, ursprung, nr, gi, run.positions(), qPremultiply(farbe.rgba()));
+    }
+    int glyphen = 0;
+
+private:
+    struct Maske {
+        int dx = 0, dy = 0, w = 0, h = 0;
+        bool ganz = true;               // Tinte reicht nicht an den Rand der Probe
+        std::vector<uchar> a;
+    };
+    enum class Probe { offen, gut, qt };
+    struct Schrift {
+        QRawFont f;
+        Probe probe = Probe::offen;
+    };
+    QList<Schrift> m_schriften;
+    std::unordered_map<quint64, Maske> m_masken;   // Knoten bleiben beim Wachsen, Zeiger darauf gelten
+    QHash<uint, std::array<uint, 256>> m_farben;
+    qreal m_dpr = 0;
+
+    int rand(int nr) const { return qCeil(m_schriften[nr].f.pixelSize() * m_dpr * 1.5) + 8; }
+
+    //  Wie Qts Rasterer: Lage auf 1/64 abgeschnitten, waagrecht fuenf Teilstellen ((Bruchteil + 1) / 16, Teil 4 ist eine
+    //  eigene Maske), senkrecht gerundet.
+    const Maske& maske(int nr, quint32 glyphe, int teil) {
+        const quint64 key = (quint64(nr) << 40) | (quint64(teil) << 32) | glyphe;
+        if (auto it = m_masken.find(key); it != m_masken.end()) return it->second;
+        baue(nr, glyphe);
+        return m_masken.find(key)->second;
+    }
+
+    //  Alle fuenf Teilstellen einer Glyphe in einem Streifen mit einem Painter: einzeln kostete der Aufbau im ersten
+    //  Zug mehr, als das Mischen sparte.
+    void baue(int nr, quint32 glyphe) {
+        const QRectF box = m_schriften[nr].f.boundingRect(glyphe);
+        const int ox = 4 - qFloor(box.left() * m_dpr), oy = 4 - qFloor(box.top() * m_dpr);
+        const int bw = qCeil(box.width() * m_dpr) + 10, bh = qCeil(box.height() * m_dpr) + 9;
+        QImage img(5 * bw, bh, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        img.setDevicePixelRatio(m_dpr);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::white);
+            QGlyphRun g;
+            g.setRawFont(m_schriften[nr].f);
+            g.setGlyphIndexes({glyphe, glyphe, glyphe, glyphe, glyphe});
+            QList<QPointF> lage;
+            for (int t = 0; t < 5; ++t) lage << QPointF((t * bw + ox + (t ? 16 * t - 1 : 0) / 64.0) / m_dpr, oy / m_dpr);
+            g.setPositions(lage);
+            p.drawGlyphRun(QPointF(), g);
+        }
+        for (int t = 0; t < 5; ++t) {
+            int x0 = bw, y0 = bh, x1 = -1, y1 = -1;
+            for (int y = 0; y < bh; ++y) {
+                const QRgb* z = reinterpret_cast<const QRgb*>(img.constScanLine(y)) + t * bw;
+                for (int x = 0; x < bw; ++x)
+                    if (qAlpha(z[x])) x0 = qMin(x0, x), x1 = qMax(x1, x), y0 = qMin(y0, y), y1 = qMax(y1, y);
+            }
+            Maske m;
+            if (x1 >= 0) {
+                //  Tinte am Zellrand: die Glyphe ragt ueber ihre Box, also koennte sie in die Nachbarzelle reichen.
+                m.ganz = x0 > 0 && y0 > 0 && x1 < bw - 1 && y1 < bh - 1;
+                m.dx = x0 - ox, m.dy = y0 - oy, m.w = x1 - x0 + 1, m.h = y1 - y0 + 1;
+                m.a.resize(size_t(m.w) * m.h);
+                for (int y = 0; y < m.h; ++y) {
+                    const QRgb* z = reinterpret_cast<const QRgb*>(img.constScanLine(y0 + y)) + t * bw;
+                    for (int x = 0; x < m.w; ++x) m.a[size_t(y) * m.w + x] = uchar(qAlpha(z[x0 + x]));
+                }
+            }
+            m_masken.emplace((quint64(nr) << 40) | (quint64(t) << 32) | glyphe, std::move(m));
+        }
+    }
+
+    bool mische(QImage& img, QPointF ursprung, int nr, const QList<quint32>& gi, const QList<QPointF>& po, uint c) {
+        struct Stueck { const Maske* m; int x, y; };
+        QVarLengthArray<Stueck, 256> st;
+        for (qsizetype k = 0; k < gi.size(); ++k) {
+            const qreal xd = (ursprung.x() + po[k].x()) * m_dpr, yd = (ursprung.y() + po[k].y()) * m_dpr;
+            const int X = int(std::floor(xd * 64));
+            const Maske& m = maske(nr, gi[k], ((X & 63) + 1) >> 4);
+            if (!m.ganz) return false;
+            st.append({&m, (X >> 6) + m.dx, ((int(std::floor(yd * 64)) + 32) >> 6) + m.dy});
+        }
+        auto& lut = m_farben[c];
+        if (lut[255] != c) {
+            if (m_farben.size() > 64) {
+                m_farben.clear();
+                return mische(img, ursprung, nr, gi, po, c);
+            }
+            for (uint a = 0; a < 256; ++a) lut[a] = byteMul(c, a);
+        }
+        uchar* bits = img.bits();
+        const qsizetype stride = img.bytesPerLine();
+        const int bw = img.width(), bh = img.height();
+        for (const Stueck& s : st) {
+            const Maske& m = *s.m;
+            const int mx0 = qMax(0, -s.x), my0 = qMax(0, -s.y);
+            const int mx1 = qMin(m.w, bw - s.x), my1 = qMin(m.h, bh - s.y);
+            for (int my = my0; my < my1; ++my) {
+                uint* d = reinterpret_cast<uint*>(bits + (s.y + my) * stride) + s.x;
+                const uchar* a = m.a.data() + size_t(my) * m.w;
+                //  Qts blend_pixel; auf leerem Grund (fast ueberall) bleibt nur die Tafel.
+                for (int mx = mx0; mx < mx1; ++mx) {
+                    if (!a[mx]) continue;
+                    const uint q = lut[a[mx]];
+                    d[mx] = d[mx] ? q + byteMul(d[mx], 255 - qAlpha(q)) : q;
+                }
+            }
+        }
+        glyphen += int(gi.size());
+        return true;
+    }
+
+    //  Einmal je Schrift: dieselbe Glyphe an allen Teilstellen und ueberlappend, mit Qt und selbst; ungleich -> Qt.
+    bool probe(int nr, quint32 glyphe) {
+        const int r = rand(nr);
+        //  Halbe Tintenbreite: die Kopien ueberlappen, so wird auch auf schon bemalten Grund gemischt.
+        const qreal schritt = qMax(1, maske(nr, glyphe, 0).w / 2) / m_dpr;
+        const int n = 10;
+        QImage a(2 * r + qCeil(n * schritt * m_dpr), 2 * r, QImage::Format_ARGB32_Premultiplied);
+        a.setDevicePixelRatio(m_dpr);
+        a.fill(Qt::transparent);
+        QImage b = a.copy();
+        const QColor farbe(200, 120, 40);
+        QGlyphRun g;
+        g.setRawFont(m_schriften[nr].f);
+        g.setGlyphIndexes({glyphe});
+        g.setPositions({QPointF(0, 0)});
+        QPainter p(&a);
+        p.setPen(farbe);
+        const int vorher = glyphen;
+        bool gleich = true;
+        for (int i = 0; i < n && gleich; ++i) {
+            const QPointF o(r / m_dpr + i * schritt + i * 7 / 64.0, r / m_dpr + i * 0.13);
+            p.drawGlyphRun(o, g);
+            gleich = mische(b, o, nr, {glyphe}, {QPointF(0, 0)}, qPremultiply(farbe.rgba()));
+        }
+        p.end();
+        glyphen = vorher;
+        return gleich && a == b;
+    }
+};
+
 //  Transformknoten als Wurzel: neue Kinder eines schlichten Knotens zeichnete der Software-Renderer ohne die Lage.
 class CodeZeichnung : public QSGTransformNode {
 public:
     CodeZeichnung() { appendChildNode(bilder); }
     QSGTransformNode* bilder = new QSGTransformNode;
     QSGRectangleNode* cursor = nullptr;
+    QSGRectangleNode* deckel = nullptr;
     QHash<const QTextLayout*, Teil> teile;
     int stand = -1;
+    GlyphMasken masken;
 
     void weg(Teil& t) {
         if (!t.knoten) return;
@@ -93,7 +276,8 @@ QList<qreal> zeilenLage(const QTextLayout* tl, int erste, int letzte) {
 
 //  Wie Qts Software-Textknoten ueber drawGlyphRun: QTextLayout::draw rastert dieselben Glyphen bis 0,5 px versetzt.
 QList<QRectF> zeichne(QPainter& p, const QTextLayout* tl, int erste, int letzte, QPointF ab, QPointF ecke, int selVon,
-                      int selBis, const QColor& text, const QColor& selFarbe, const QColor& selText) {
+                      int selBis, const QColor& text, const QColor& selFarbe, const QColor& selText,
+                      GlyphMasken* masken = nullptr) {
     QList<QRectF> markiert;
     const QPointF ursprung = ab + tl->position();
     const QList<QTextLayout::FormatRange> formate = tl->formats();
@@ -140,7 +324,8 @@ QList<QRectF> zeichne(QPainter& p, const QTextLayout* tl, int erste, int letzte,
                 run.setUnderline(false);
                 run.setOverline(false);
                 run.setStrikeOut(false);
-                p.drawGlyphRun(ursprung, run);
+                if (!masken || !masken->zeichne(*static_cast<QImage*>(p.device()), ursprung, run, farbe))
+                    p.drawGlyphRun(ursprung, run);
             }
             const QTextLayout::FormatRange* unter = nullptr;
             for (const auto& f : formate)
@@ -223,6 +408,7 @@ void heapBewegung(bool an) {
 
 CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
+    m_masken = qEnvironmentVariable("MG_EDITOR_MASKEN") != QLatin1String("0");
     m_zugRuhe.setSingleShot(true);
     m_zugRuhe.setInterval(kZugRuheMs);
     connect(&m_zugRuhe, &QTimer::timeout, this, [this] {
@@ -459,7 +645,8 @@ QVariantMap CodeViewport::stats() const {
     return {{QStringLiteral("active"), m_aktiv},
             {QStringLiteral("built"), m_gebaut.load()},
             {QStringLiteral("liveBytes"), m_lebend.load()},
-            {QStringLiteral("rawLive"), m_rohe.load()}};
+            {QStringLiteral("rawLive"), m_rohe.load()},
+            {QStringLiteral("maskGlyphs"), m_maskenGlyphen.load()}};
 }
 
 QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
@@ -500,6 +687,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     m_erster = b.blockNumber();
 
     for (Teil& t : w->teile) t.gesehen = false;
+    int bewegt = 0;
     const qreal bereich = m_bis - m_von;
     for (; b.isValid(); b = b.next()) {
         if (!b.isVisible()) continue;
@@ -556,9 +744,13 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         t.gesehen = true;
         const QRectF ziel(ecke, QSizeF(QSize(d1.x() - d0.x(), d1.y() - d0.y())) / dpr);
         if (!neu) {
-            if (t.knoten->rect() != ziel) t.knoten->setRect(ziel);
+            if (t.knoten->rect() != ziel) {
+                t.knoten->setRect(ziel);
+                ++bewegt;
+            }
             continue;
         }
+        ++bewegt;
         w->weg(t);
         QImage img(qMax(1, d1.x() - d0.x()), qMax(1, d1.y() - d0.y()), QImage::Format_ARGB32_Premultiplied);
         img.setDevicePixelRatio(dpr);
@@ -566,7 +758,9 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         QList<QRectF> markiert;
         {
             QPainter p(&img);
-            markiert = zeichne(p, tl, erste, letzte, pad - ecke, ecke, von, bis, m_textFarbe, m_selFarbe, m_selTextFarbe);
+            //  Eigene Masken nur ohne Auswahl: auf deckendem Grund mischt Qt mit Gammakorrektur.
+            markiert = zeichne(p, tl, erste, letzte, pad - ecke, ecke, von, bis, m_textFarbe, m_selFarbe, m_selTextFarbe,
+                               roh && m_masken && von < 0 ? &w->masken : nullptr);
         }
         //  Eine deckende Auswahl verdeckt wie bei Qt, was darunter liegt.
         QList<QRect> deckend;
@@ -610,9 +804,23 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         }
         w->weg(*it);
         it = w->teile.erase(it);
+        ++bewegt;
     }
     m_lebend = lebend;
     m_rohe = rohe;
+    m_maskenGlyphen = w->masken.glyphen;
+
+    //  Durchsichtig und zuoberst: ist er neu, vereint der Software-Renderer den Schaden aller Stuecke darunter zu einem
+    //  Rechteck statt zwei je bewegtem Stueck. Nur wenn viele wandern (Zug, Rollen); Tippen und Blinken bleiben klein.
+    if (bewegt >= 8) {
+        if (!w->deckel) {
+            w->deckel = window()->createRectangleNode();
+            w->deckel->setColor(Qt::transparent);
+            w->appendChildNode(w->deckel);
+        }
+        w->deckel->setRect(QRectF(m_left, m_top, m_width, m_height));
+        w->deckel->markDirty(QSGNode::DirtyMaterial);
+    }
 
     //  Qt zeichnet den Cursor in der Textfarbe.
     const bool cursor = m_eigenerCursor && m_cursorSichtbar && m_cursorAn && m_cursorRect.height() > 0;

@@ -27,6 +27,11 @@ constexpr qreal kVorlauf = 0.3;     // Fenster ueber und unter der Sicht, in Sic
 constexpr int kKleinZeichen = 16384;  // so viel geaenderter Text wird sofort ausgelegt, auch ausserhalb der Sicht
 constexpr int kAuffangSuche = 4096;
 constexpr qreal kUnendlich = 1e9;
+//  MG_EDITOR_NEUFORMEN=1 formt bei jedem Umbruch neu wie vorher (Vergleichslaeufe).
+bool neuFormen() {
+    static const bool v = qEnvironmentVariableIntValue("MG_EDITOR_NEUFORMEN") != 0;
+    return v;
+}
 
 // Wie Qts QFixed::fromReal: abgeschnitten, nicht gerundet.
 int32_t fest(qreal r) { return int32_t(std::clamp<qreal>(r * 64, -2147483647.0, 2147483647.0)); }
@@ -190,7 +195,16 @@ int32_t SteppedLayout::auslegen(const QTextBlock& b, int k, bool puffer) {
     const int32_t breite = zeilenBreite();
     const qreal breiteR = breite / 64.0;
     int32_t y = 0, natur = 0;
-    tl->beginLayout();
+    //  beginLayout formt alles neu (6-9x teurer), clearLayout bricht mit Qts Formung gleich um. Jedes Verwerfen
+    //  durch Qt (Text, Formate, Vorschreibtext, Rueckgaengig) setzt maximumWidth auf 0: dann doch neu formen.
+    const bool geformt = (m_e[size_t(k)].art & Geformt) && tl->maximumWidth() > 0 && !(opt.alignment() & Qt::AlignJustify)
+                         && !neuFormen();
+    if (geformt) {
+        tl->clearLayout();
+        ++m_ohneFormen;
+    } else {
+        tl->beginLayout();
+    }
     for (;;) {
         QTextLine z = tl->createLine();
         if (!z.isValid()) break;
@@ -205,7 +219,8 @@ int32_t SteppedLayout::auslegen(const QTextBlock& b, int k, bool puffer) {
     tl->endLayout();
     tl->setPosition(QPointF(m_vorgabe.rand / 64.0, yVon(k)));
     setzeNatur(k, natur);
-    setzeArt(k, uint8_t((m_e[size_t(k)].art & ~(Puffer | Abgeben)) | Genau | Geometrie | Belegt | (puffer ? Puffer : 0)));
+    setzeArt(k, uint8_t((m_e[size_t(k)].art & ~(Puffer | Abgeben | Geformt)) | Genau | Geometrie | Belegt
+                        | (puffer ? Puffer | Geformt : 0)));
     return y;
 }
 
@@ -580,6 +595,7 @@ int SteppedLayout::vorgabeGeaendert(const Vorgabe& neu) {
             if (textBreiteNeu) e.textBreite = -1;
         }
         uint8_t art = e.art & Sichtbar;
+        if (art && nurBreite) art |= e.art & Geformt;
         if (art) {
             if (geometrieBleibt && (e.art & Geometrie)) {
                 art |= Geometrie;
@@ -799,8 +815,10 @@ bool SteppedLayout::event(QEvent* e) {
         m_takt.stop();
         QMetaObject::invokeMethod(this, [this] { taktStarten(); }, Qt::QueuedConnection);
         QTextBlock b = m_doc->begin();
-        for (size_t k = 0; k < m_e.size() && b.isValid(); ++k, b = b.next())
+        for (size_t k = 0; k < m_e.size() && b.isValid(); ++k, b = b.next()) {
             if (m_e[k].art & Belegt) b.layout()->setFont(b.layout()->font());
+            m_e[k].art &= uint8_t(~Geformt);
+        }
     }
     return QAbstractTextDocumentLayout::event(e);
 }

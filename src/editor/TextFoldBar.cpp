@@ -28,6 +28,7 @@ TextFoldBar::TextFoldBar(QQuickItem* parent) : QQuickPaintedItem(parent) {
     m_timer.setSingleShot(true);
     m_timer.setInterval(kSammelMs);
     connect(&m_timer, &QTimer::timeout, this, &TextFoldBar::neuErfassen);
+    grundUebernehmen();
 }
 
 TextFoldBar::~TextFoldBar() {
@@ -145,7 +146,15 @@ void TextFoldBar::setTabWidth(int v) {
 }
 void TextFoldBar::setBackgroundColor(const QColor& c) {
     if (c == m_background) return;
-    m_background = c; emit styleChanged(); update();
+    m_background = c;
+    grundUebernehmen();
+    emit styleChanged(); update();
+}
+//  Qt fuellt das Bild vor paint() ohnehin mit fillColor: ein deckender Grund geht dorthin, paint() fuellt nicht noch
+//  einmal. opaquePainting bleibt aus: die Verdeckungsrechnung des Software-Renderers kostete mehr als sie sparte.
+void TextFoldBar::grundUebernehmen() {
+    const bool deckend = m_background.alpha() == 255;
+    setFillColor(deckend ? m_background : QColor(Qt::transparent));
 }
 void TextFoldBar::setMarkerColor(const QColor& c) {
     if (c == m_marker) return;
@@ -376,7 +385,7 @@ void TextFoldBar::mousePressEvent(QMouseEvent* e) {
 }
 
 void TextFoldBar::paint(QPainter* p) {
-    p->fillRect(QRectF(0, 0, width(), height()), m_background);
+    if (m_background.alpha() != 255) p->fillRect(QRectF(0, 0, width(), height()), m_background);
     QTextDocument* d = doc();
     if (!d || m_bereiche.isEmpty()) return;
 

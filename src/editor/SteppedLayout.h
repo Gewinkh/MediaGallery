@@ -53,6 +53,7 @@ public:
     QRectF blockBoundingRect(const QTextBlock& block) const override;
 
     bool fertig() const { return m_offen == 0; }
+    int ohneFormen() const { return m_ohneFormen; }  // Umbrueche mit Qts behaltener Formung (Test)
     // Breiteste Zeile samt Raendern wie `QTextDocument::idealWidth`, das bei fremdem Layout nur die Textbreite nennt.
     qreal natuerlicheBreite() const;
     void vollenden(const std::atomic<bool>* abbruch = nullptr);
@@ -96,6 +97,7 @@ private:
         Belegt = 8,     // das QTextLayout traegt Zeilen von hier
         Puffer = 16,    // mit Glyphen-Puffer ausgelegt (nur im Fenster)
         Abgeben = 32,   // Puffer ausserhalb des Fensters: die Schritte legen ohne Puffer neu aus
+        Geformt = 64,   // Qts Formung liegt noch im QTextLayout; ueberlebt nur eine reine Breitenaenderung
     };
 
     Vorgabe vorgabeJetzt() const;
@@ -150,6 +152,7 @@ private:
     HoehenSumme m_hoehen;
     std::vector<Eintrag> m_e;
     int m_offen = 0;       // sichtbare Bloecke ohne `Genau`
+    int m_ohneFormen = 0;
     int m_ungeom = 0;      // sichtbare Bloecke ohne `Geometrie`
     int m_abgeben = 0;
     int m_suchAb = 0;      // vor diesem Block ist alles `Genau`

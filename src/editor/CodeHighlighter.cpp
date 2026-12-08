@@ -26,10 +26,15 @@
 #include <QFontMetricsF>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QGlyphRun>
+#include <QHash>
+#include <QRawFont>
+#include <QTextLayout>
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <optional>
 #include <QTextOption>
@@ -71,6 +76,131 @@ QThreadPool* ladePool() {
 }
 }  // namespace
 
+namespace {
+//  Bis IPA (U+02AF). Darueber verbinden Schriften Tonzeichen (Noto Sans Mono U+02E5-02E9), dann folgen kombinierende
+//  Zeichen, Schriften mit Pflichtformung und Emoji-Folgen; Steuerzeichen bleiben aussen vor.
+bool zeileOhneFormung(QStringView t) {
+    for (const QChar c : t) {
+        const char16_t u = c.unicode();
+        if (u != u'\t' && (u < 0x20 || (u >= 0x7f && u < 0xa0) || u >= 0x2b0)) return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool hatMerkmal(const QByteArray& tisch, std::initializer_list<const char*> merkmale) {
+    const qsizetype n = tisch.size();
+    if (n == 0) return false;
+    if (n < 10) return true;
+    const auto* d = reinterpret_cast<const uchar*>(tisch.constData());
+    const auto u16 = [d](qsizetype o) { return qsizetype(d[o]) << 8 | d[o + 1]; };
+    const qsizetype liste = u16(6);
+    if (liste == 0) return false;
+    if (liste + 2 > n) return true;
+    const qsizetype anzahl = u16(liste);
+    if (liste + 2 + anzahl * 6 > n) return true;
+    for (qsizetype i = 0; i < anzahl; ++i)
+        for (const char* m : merkmale)
+            if (std::memcmp(d + liste + 2 + i * 6, m, 4) == 0) return true;
+    return false;
+}
+
+namespace {
+//  Jedes Paar druckbarer ASCII-Zeichen genau einmal (de-Bruijn-Folge), dann jedes Zeichen bis U+02AF zwischen
+//  Buchstaben und am Stueck, dazu laengere Ligaturausloeser.
+const QString& formungsProbe() {
+    static const QString probe = [] {
+        QString s;
+        for (char16_t i = 0x20; i < 0x7f; ++i) {
+            s += QChar(i);
+            for (char16_t j = i + 1; j < 0x7f; ++j) s += QChar(i), s += QChar(j);
+        }
+        s += u' ';
+        for (char16_t c = 0xa0; c < 0x2b0; ++c) s += u'x', s += QChar(c), s += u'a';
+        for (char16_t c = 0xa0; c < 0x2b0; ++c) s += QChar(c);
+        s += QStringLiteral(" ffi ffl Nr. www === !== <=> --> <!-- /** */ ... ::= |||> <<= >>= && || 0xF \t");
+        s += u'\t';
+        return s;
+    }();
+    return probe;
+}
+
+QFont ohneFormung(QFont f) {
+    f.setStyleStrategy(QFont::StyleStrategy(f.styleStrategy() | QFont::PreferNoShaping));
+    return f;
+}
+
+//  Nach Merkmalen statt nach QFontInfo::fixedPitch: Fontconfig fuehrt Noto Sans Mono nicht als Festbreite.
+bool festeBreite(const QFont& f) {
+    const QFontMetricsF fm(f);
+    const qreal breite = fm.horizontalAdvance(QLatin1Char('M'));
+    for (char16_t c = 0x20; c < 0x7f; ++c)
+        if (fm.horizontalAdvance(QChar(c)) != breite) return false;
+    return breite > 0;
+}
+
+//  Ligaturen, Kontextvarianten und Unterschneidung wendet nur HarfBuzz an.
+bool ohneFormungsMerkmale(const QRawFont& f) {
+    return f.isValid() && f.fontTable("kern").isEmpty()
+           && !hatMerkmal(f.fontTable("GSUB"), {"liga", "clig", "calt", "rlig", "rclt"})
+           && !hatMerkmal(f.fontTable("GPOS"), {"kern", "dist"});
+}
+
+//  Probe mit und ohne Formung: gleiche Glyphen an gleichen Stellen, und jede beteiligte Schrift, Rueckfaelle
+//  eingeschlossen, ohne Formungsmerkmale. Qt liefert die Laeufe je Weg in anderer Folge, darum sortiert.
+bool gleicheLaeufe(const QFont& f) {
+    const auto laeufe = [](const QFont& schrift) {
+        QTextLayout tl(formungsProbe(), schrift);
+        tl.beginLayout();
+        tl.createLine().setLineWidth(1e6);
+        tl.endLayout();
+        QList<QGlyphRun> r = tl.glyphRuns();
+        std::sort(r.begin(), r.end(), [](const QGlyphRun& x, const QGlyphRun& y) {
+            const qreal ax = x.positions().isEmpty() ? 0 : x.positions().first().x();
+            const qreal bx = y.positions().isEmpty() ? 0 : y.positions().first().x();
+            return ax < bx;
+        });
+        return r;
+    };
+    const QList<QGlyphRun> a = laeufe(f), b = laeufe(ohneFormung(f));
+    if (a.size() != b.size()) return false;
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        const QRawFont& x = a.at(i).rawFont();
+        const QRawFont& y = b.at(i).rawFont();
+        if (x.familyName() != y.familyName() || x.styleName() != y.styleName() || x.pixelSize() != y.pixelSize()
+            || a.at(i).glyphIndexes() != b.at(i).glyphIndexes() || a.at(i).positions() != b.at(i).positions()
+            || !ohneFormungsMerkmale(x))
+            return false;
+    }
+    return true;
+}
+}  // namespace
+
+namespace {
+std::mutex formungSperre;
+QHash<QFont, bool> formungGemerkt;
+
+std::optional<bool> formungBekannt(const QFont& schrift) {
+    const std::lock_guard<std::mutex> l(formungSperre);
+    if (const auto it = formungGemerkt.constFind(schrift); it != formungGemerkt.cend()) return *it;
+    return std::nullopt;
+}
+}  // namespace
+
+bool formungEntbehrlich(const QFont& schrift) {
+    if (const std::optional<bool> b = formungBekannt(schrift)) return *b;
+    //  Fett und kursiv tragen Ueberschrift und Betonung; jede Schnittdatei kann eigene Merkmale haben.
+    QFont fett = schrift, kursiv = schrift;
+    fett.setBold(true);
+    kursiv.setItalic(true);
+    bool ok = true;
+    for (const QFont& f : {schrift, fett, kursiv})
+        ok = ok && festeBreite(f) && ohneFormungsMerkmale(QRawFont::fromFont(f)) && gleicheLaeufe(f);
+    const std::lock_guard<std::mutex> l(formungSperre);
+    formungGemerkt.insert(schrift, ok);
+    return ok;
+}
+
 //  Der Faden erreicht seinen Besitzer nur unter dieser Sperre; der Destruktor kappt sie, statt zu warten.
 struct LadeAnker {
     std::mutex m;
@@ -78,7 +208,7 @@ struct LadeAnker {
 };
 
 Highlighter::Highlighter(QTextDocument* doc, const SyntaxPalette& palette)
-    : QSyntaxHighlighter(doc), m_palette(palette) {
+    : QSyntaxHighlighter(doc), m_palette(palette), m_schlichtErlaubt(qEnvironmentVariable("MG_EDITOR_SCHLICHT") != u"0") {
     rebuildFormats();
 }
 
@@ -93,6 +223,45 @@ void Highlighter::rebuildFormats() {
         if (Tok(i) == Tok::Emphasis) f.setFontItalic(true);
         m_formats[i] = f;
     }
+    if (m_geprueft) {
+        const QFont::StyleStrategy s = ohneFormung(m_schrift).styleStrategy();
+        for (int i = 0; i < int(Tok::Count); ++i) {
+            m_schlicht[i] = m_formats[i];
+            m_schlicht[i].setFontStyleStrategy(s);
+        }
+        m_grundSchlicht = QTextCharFormat();
+        m_grundSchlicht.setFontStyleStrategy(s);
+    }
+}
+
+bool Highlighter::schriftErlaubt() {
+    if (!m_schlichtErlaubt) return false;
+    if (const QFont f = document()->defaultFont(); !m_geprueft || f != m_schrift) {
+        m_schrift = f;
+        m_geprueft = true;
+        const std::optional<bool> bekannt = formungBekannt(f);
+        if (bekannt || thread() != QCoreApplication::instance()->thread()) {
+            m_ohneFormung = bekannt ? *bekannt : formungEntbehrlich(f);
+        } else {
+            //  Die erste Probe kostet bis ~60 ms: im GUI-Faden bleibt es solange geformt, danach wird neu gefaerbt.
+            m_ohneFormung = false;
+            ladePool()->start(QRunnable::create([selbst = QPointer<Highlighter>(this), f] {
+                formungEntbehrlich(f);
+                QMetaObject::invokeMethod(QCoreApplication::instance(), [selbst] {
+                    if (selbst) selbst->schriftPruefen();
+                }, Qt::QueuedConnection);
+            }));
+        }
+        rebuildFormats();
+    }
+    return m_ohneFormung;
+}
+
+void Highlighter::schriftPruefen() {
+    const bool vorher = m_geprueft && m_ohneFormung;
+    const QFont alt = m_schrift;
+    m_geprueft = false;
+    if (schriftErlaubt() != vorher || (m_ohneFormung && alt.styleStrategy() != m_schrift.styleStrategy())) rehighlight();
 }
 
 void Highlighter::setLanguageId(const QString& id) {
@@ -109,6 +278,11 @@ void Highlighter::setPalette(const SyntaxPalette& p) {
 
 void Highlighter::highlightBlock(const QString& text) {
     const LanguageDef& def = languageForId(m_languageId);
+    //  Ohne Formung legt Qt einen Breitenschritt rund ein Viertel schneller aus, im Bild gleich (formungEntbehrlich).
+    //  Qt dehnt einen Bereich ueber einen Eingabevorschlag in der Zeile: der muss dann selbst sicher sein.
+    const bool schlicht = !text.isEmpty() && schriftErlaubt() && zeileOhneFormung(text)
+                          && zeileOhneFormung(currentBlock().layout()->preeditAreaText());
+    if (schlicht) setFormat(0, int(text.size()), m_grundSchlicht);
     if (def.kind == ScannerKind::PlainText) {
         setCurrentBlockState(0);
         return;
@@ -119,8 +293,9 @@ void Highlighter::highlightBlock(const QString& text) {
 
     SpanList spans;
     const int zustandRaus = scanLine(text, def, zustandRein, spans);
+    const QTextCharFormat* formate = schlicht ? m_schlicht : m_formats;
     for (const Span& s : spans)
-        setFormat(int(s.start), int(s.length), m_formats[int(s.tok)]);
+        setFormat(int(s.start), int(s.length), formate[int(s.tok)]);
 
     setCurrentBlockState(zustandRaus);
 }
@@ -386,6 +561,8 @@ void CodeHighlighter::neuAufbauen() {
     m_highlighter = doc->findChild<Highlighter*>(QString(), Qt::FindDirectChildrenOnly);
     if (!m_highlighter) m_highlighter = new Highlighter(doc, aktuellePalette());
     m_highlighter->setLanguageId(m_languageId);
+    if (auto* edit = m_quickDoc->parent(); edit && edit->metaObject()->indexOfSignal("fontChanged(QFont)") >= 0)
+        connect(edit, SIGNAL(fontChanged(QFont)), m_highlighter.data(), SLOT(schriftPruefen()), Qt::QueuedConnection);
     tabBreiteAnwenden();
 
     // `QQuickTextEdit` setzt die Textoptionen neu, sobald sich Umbruch oder Ausrichtung ändern - dabei fällt die

@@ -7,10 +7,17 @@
 #include <QFontMetricsF>
 #include <QPainter>
 #include <QPainterPath>
+#include <QQuickWindow>
+#include <QSGImageNode>
+#include <QSGTransformNode>
+#include <QtMath>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QVarLengthArray>
+
+#include <algorithm>
+#include <cstring>
 
 namespace mg::editor {
 namespace {
@@ -22,6 +29,50 @@ constexpr int kMaxBloecke = 5000;
 
 bool istAuf(QChar c)  { return c == u'(' || c == u'[' || c == u'{'; }
 bool istZu(QChar c)   { return c == u')' || c == u']' || c == u'}'; }
+//  Huellen werden auf ein Zeilenraster gelegt: je Zeile die Spannen in x (nahe vereint), gleiche Spannen untereinander
+//  ein Band. So bleibt die Zahl der Knoten klein, auch bei Hunderten Hilfslinien.
+constexpr int kZeile = 32;
+constexpr int kLuecke = 32;
+
+std::vector<QRect> baender(const std::vector<QRectF>& spuren, qreal dpr, const QRect& bild) {
+    const int zeilen = (bild.height() + kZeile - 1) / kZeile;
+    std::vector<std::vector<std::pair<int, int>>> spannen(size_t(qMax(0, zeilen)));
+    for (const QRectF& r : spuren) {
+        //  Zwei Geraetepixel Rand: Kantenglaettung und Stiftbreite reichen ueber die Huelle hinaus.
+        const QRect d = QRectF(r.topLeft() * dpr, r.size() * dpr).toAlignedRect().adjusted(-2, -2, 2, 2) & bild;
+        if (d.isEmpty()) continue;
+        for (int z = d.top() / kZeile; z <= d.bottom() / kZeile; ++z) spannen[size_t(z)].push_back({d.left(), d.right() + 1});
+    }
+    std::vector<QRect> aus;
+    std::vector<std::pair<std::pair<int, int>, size_t>> offen, weiter;
+    for (int z = 0; z < zeilen; ++z) {
+        auto& sp = spannen[size_t(z)];
+        std::sort(sp.begin(), sp.end());
+        std::vector<std::pair<int, int>> vereint;
+        for (const auto& s : sp) {
+            if (!vereint.empty() && s.first <= vereint.back().second + kLuecke)
+                vereint.back().second = qMax(vereint.back().second, s.second);
+            else
+                vereint.push_back(s);
+        }
+        const int y = z * kZeile;
+        const int h = qMin(kZeile, bild.height() - y);
+        weiter.clear();
+        for (const auto& s : vereint) {
+            auto it = std::find_if(offen.begin(), offen.end(), [&](const auto& o) { return o.first == s; });
+            if (it != offen.end()) {
+                aus[it->second].setHeight(aus[it->second].height() + h);
+                weiter.push_back(*it);
+            } else {
+                aus.emplace_back(s.first, y, s.second - s.first, h);
+                weiter.push_back({s, aus.size() - 1});
+            }
+        }
+        offen.swap(weiter);
+    }
+    return aus;
+}
+
 QChar partnerVon(QChar c) {
     switch (c.unicode()) {
     case u'(': return u')';   case u')': return u'(';
@@ -33,7 +84,8 @@ QChar partnerVon(QChar c) {
 
 }  // namespace
 
-TextDecorations::TextDecorations(QQuickItem* parent) : QQuickPaintedItem(parent) {
+TextDecorations::TextDecorations(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents);
     setAntialiasing(true);
 }
 
@@ -44,7 +96,10 @@ QTextDocument* TextDecorations::doc() const {
 void TextDecorations::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
     if (m_quickDoc) disconnect(m_quickDoc, nullptr, this, nullptr);
-    if (QTextDocument* alt = doc()) disconnect(alt, nullptr, this, nullptr);
+    if (QTextDocument* alt = doc()) {
+        disconnect(alt, nullptr, this, nullptr);
+        if (auto* lay = alt->documentLayout()) disconnect(lay, nullptr, this, nullptr);
+    }
     m_quickDoc = d;
     //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
     if (d)
@@ -61,6 +116,11 @@ void TextDecorations::setDocument(QQuickTextDocument* d) {
             klammernSuchen();
             update();
         });
+        //  Ein Neuumbruch verschiebt Hilfslinien und Klammerkaesten, ohne dass sich Text oder Groesse des Elements aendern.
+        if (auto* lay = neu->documentLayout()) {
+            connect(lay, &QAbstractTextDocumentLayout::update, this, [this] { update(); });
+            connect(lay, &QAbstractTextDocumentLayout::documentSizeChanged, this, [this] { update(); });
+        }
     }
     emit documentChanged();
     klammernSuchen();
@@ -343,7 +403,9 @@ void TextDecorations::zeichneHilfen(QPainter* p) {
         for (int s = 1; s * m_tabWidth < spalte; ++s) {
             const qreal x = m_leftPad + s * stufe;
             if (x > width()) break;
-            p->drawRect(QRectF(x, y, 1.0, bb.height()));
+            const QRectF r(x, y, 1.0, bb.height());
+            p->drawRect(r);
+            merke(r);
         }
     }
 }
@@ -398,6 +460,7 @@ void TextDecorations::zeichneFaltmarken(QPainter* p) {
         p->setPen(Qt::NoPen);
         p->setBrush(treffer ? m_matchColor : m_bracketColor);
         p->drawRoundedRect(r, punkt, punkt);
+        merke(r);
 
         p->setBrush(m_markerColor);
         const qreal mitteY = r.center().y();
@@ -417,10 +480,14 @@ void TextDecorations::zeichneKlammern(QPainter* p) {
     //  Klammer sieht man sonst erst beim Uebersetzen.
     p->setBrush(m_klammerB >= 0 ? m_bracketColor : m_errorColor);
     p->drawRoundedRect(a.adjusted(-1, 0, 1, 0), 2, 2);
+    merke(a.adjusted(-1, 0, 1, 0));
 
     if (m_klammerB >= 0) {
         const QRectF b = zeichenRect(m_klammerB);
-        if (!b.isNull()) p->drawRoundedRect(b.adjusted(-1, 0, 1, 0), 2, 2);
+        if (!b.isNull()) {
+            p->drawRoundedRect(b.adjusted(-1, 0, 1, 0), 2, 2);
+            merke(b.adjusted(-1, 0, 1, 0));
+        }
     }
 }
 
@@ -464,6 +531,7 @@ void TextDecorations::zeichneProbleme(QPainter* p) {
                     welle.quadTo(x + 3.0, y + 2.0, x + 4.0, y);
                 }
                 p->drawPath(welle);
+                merke(welle.controlPointRect().adjusted(-1, -1, 1, 1));
             }
         }
         b = b.next();
@@ -517,6 +585,7 @@ void TextDecorations::zeichneFundstellen(QPainter* p) {
     p->setPen(Qt::NoPen);
     p->setBrush(m_searchColor);
     p->drawRects(flaechen.constData(), int(flaechen.size()));
+    for (const QRectF& r : std::as_const(flaechen)) merke(r);
     p->setRenderHint(QPainter::Antialiasing, aa);
 }
 
@@ -554,6 +623,75 @@ void TextDecorations::zeichnePlatzhalter(QPainter* p) {
     p->setPen(Qt::NoPen);
     p->setBrush(m_placeholderColor);
     p->drawRects(flaechen.constData(), int(flaechen.size()));
+    for (const QRectF& r : flaechen) merke(r);
+}
+
+void TextDecorations::geometryChange(const QRectF& neu, const QRectF& alt) {
+    QQuickItem::geometryChange(neu, alt);
+    if (neu.size() != alt.size()) update();
+}
+
+void TextDecorations::itemChange(ItemChange change, const ItemChangeData& data) {
+    QQuickItem::itemChange(change, data);
+    if (change == ItemDevicePixelRatioHasChanged) update();
+}
+
+//  Statt eines durchsichtigen Bilds ueber die ganze Flaeche (je Bild gefuellt und ueberblendet) gehen nur die Baender
+//  mit Zeichnung an den Szenegraphen; Leeren, Kopieren und Mischen kosten so nur, was wirklich gemalt ist.
+QSGNode* TextDecorations::updatePaintNode(QSGNode* alt, UpdatePaintNodeData*) {
+    //  Transformknoten als Wurzel: neue Kinder eines schlichten Knotens zeichnete der Software-Renderer ohne die Lage.
+    auto* wurzel = alt ? static_cast<QSGTransformNode*>(alt) : new QSGTransformNode;
+    QQuickWindow* fenster = window();
+    const qreal dpr = fenster ? fenster->effectiveDevicePixelRatio() : 1.0;
+    const QSize groesse(qCeil(width() * dpr), qCeil(height() * dpr));
+    if (m_bild.size() != groesse || m_bild.devicePixelRatio() != dpr) {
+        m_bild = groesse.isEmpty() ? QImage() : QImage(groesse, QImage::Format_ARGB32_Premultiplied);
+        m_bild.setDevicePixelRatio(dpr);
+        m_bild.fill(Qt::transparent);
+    } else {
+        for (const QRect& r : m_baender)
+            for (int y = r.top(); y <= r.bottom(); ++y)
+                std::memset(m_bild.scanLine(y) + size_t(r.left()) * 4, 0, size_t(r.width()) * 4);
+    }
+    m_baender.clear();
+    if (fenster && !m_bild.isNull()) {
+        std::vector<QRectF> spuren;
+        m_spuren = &spuren;
+        {
+            QPainter p(&m_bild);
+            paint(&p);
+        }
+        m_spuren = nullptr;
+        m_baender = baender(spuren, dpr, m_bild.rect());
+    }
+
+    QSGNode* kind = wurzel->firstChild();
+    for (const QRect& b : m_baender) {
+        QSGTexture* tex = fenster->createTextureFromImage(m_bild.copy(b));
+        auto* k = static_cast<QSGImageNode*>(kind);
+        if (k) {
+            //  Besitz kurz abgeben: ob `setTexture` die alte selbst loescht, haengt sonst am Backend.
+            QSGTexture* weg = k->texture();
+            k->setOwnsTexture(false);
+            k->setTexture(tex);
+            delete weg;
+            kind = kind->nextSibling();
+        } else {
+            k = fenster->createImageNode();
+            k->setTexture(tex);
+            wurzel->appendChildNode(k);
+        }
+        k->setOwnsTexture(true);
+        k->setFiltering(smooth() ? QSGTexture::Linear : QSGTexture::Nearest);
+        k->setRect(QRectF(QPointF(b.topLeft()) / dpr, QSizeF(b.size()) / dpr));
+    }
+    while (kind) {
+        QSGNode* naechster = kind->nextSibling();
+        wurzel->removeChildNode(kind);
+        delete kind;
+        kind = naechster;
+    }
+    return wurzel;
 }
 
 void TextDecorations::paint(QPainter* p) {

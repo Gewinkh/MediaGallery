@@ -82,6 +82,7 @@ protected:
     void itemChange(ItemChange change, const ItemChangeData& value) override;
 
 private:
+    void grundUebernehmen();
     QTextDocument* doc() const;
     //  Sichtfenster in der Spalte bei Rollstand `c`: Oberkante und Hoehe auf dem Schirm, dazu wie weit die Spalte selbst
     //  verschoben ist, wenn die Datei nicht hineinpasst.

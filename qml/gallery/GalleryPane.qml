@@ -336,7 +336,8 @@ Item {
         Text {
             id: folderLbl
             anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
-            width: Math.max(0, parent.width * 0.4)
+            //  Verborgene Leiste (Datei offen): sonst kuerzt der Name bei jedem Teilerschritt neu.
+            width: parent.visible ? Math.max(0, parent.width * 0.4) : 0
             horizontalAlignment: Text.AlignRight
             text: pane._folderName(PaneCtl.currentFolder)
             color: App.themeTextMuted

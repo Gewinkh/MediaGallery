@@ -137,10 +137,7 @@ open build/MediaGallery.app
 ## Changelog
 
 ### Latest
-- **Improvement**: **Markdown**: Dragging the split divider with large formatted files open is about 15 % smoother. Paragraphs that re-wrap no longer measure their letters again. Resizing large Markdown files also uses up to 40 % less CPU, with smoother scrolling when special characters or non-Latin text appear.
-- **Improvement**: **Gallery**: Scrolling with the software renderer uses about 5 % less CPU. Dragging the split divider no longer affects thumbnails in galleries hidden behind an open file.
-- **Improvement**: **Split view and sliders**: Dragging the split divider or volume, equalizer and design sliders no longer saves settings on every step. Moving the divider with two large Markdown files open is about 40 % smoother.
-- **Improvement**: **Text editor**: Resizing split views with large text files is about twice as smooth. Large Markdown files switch to editable text about three times faster, and scrolling remains stable after resizing.
+- **Improvement**: **Text editor**: The line-number column now draws about three times faster. Large Markdown files switch to editable text about three times faster, and scrolling remains stable after resizing. Plain Latin lines skip unnecessary glyph shaping, and lines that re-wrap no longer measure their letters again, with identical output. Dragging the divider with two large raw files open on a 1080p screen improved from about 41 to 51 frames per second. Hidden labels no longer re-measure while dragging, reducing CPU usage by about 4 %. The status bar now shows the correct line count for large files. Indent guides, bracket boxes and search highlights redraw only where needed, reducing CPU usage by about 15 % while dragging.
 
 ---
 

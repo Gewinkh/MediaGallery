@@ -8,11 +8,18 @@
 #include <QTextLayout>
 #include <QTextDocument>
 
+#include <cmath>
+
 namespace mg::editor {
+
+namespace {
+constexpr qreal kSpitze = 3.5;    // Laenge der beiden Spitzenstriche
+}  // namespace
 
 TextGutter::TextGutter(QQuickItem* parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::NoButton);
     setAntialiasing(true);
+    grundUebernehmen();
 }
 
 QTextDocument* TextGutter::doc() const {
@@ -79,7 +86,15 @@ void TextGutter::setFont(const QFont& f) {
 
 void TextGutter::setBackgroundColor(const QColor& c) {
     if (c == m_background) return;
-    m_background = c; emit styleChanged(); update();
+    m_background = c;
+    grundUebernehmen();
+    emit styleChanged(); update();
+}
+//  Qt fuellt das Bild vor paint() ohnehin mit fillColor: ein deckender Grund geht dorthin, paint() fuellt nicht noch
+//  einmal. opaquePainting bleibt aus: die Verdeckungsrechnung des Software-Renderers kostete mehr als sie sparte.
+void TextGutter::grundUebernehmen() {
+    const bool deckend = m_background.alpha() == 255;
+    setFillColor(deckend ? m_background : QColor(Qt::transparent));
 }
 void TextGutter::setTextColor(const QColor& c) {
     if (c == m_textColor) return;
@@ -136,6 +151,11 @@ void TextGutter::setPlaceholderLines(int n) {
 }
 
 void TextGutter::breiteNeuRechnen() {
+    //  Eigenes Signal: mit reservierten Zeilen aendert sich die Breite beim Laden nicht, die Statuszeile blieb bei 1.
+    if (const int n = lineCount(); n != m_gemeldeteZeilen) {
+        m_gemeldeteZeilen = n;
+        emit lineCountChanged();
+    }
     const int zeilen = qMax(qMax(1, lineCount()), m_reservedLines);
     if (zeilen == m_letzteZeilenzahl && m_requiredWidth > 0)
         return;
@@ -162,7 +182,6 @@ void TextGutter::zeichneAst(QPainter* p, const QTextLayout& tl,
 
     constexpr qreal kStaerke = 1.6;    // Strichstaerke
     constexpr qreal kStummel = 9.0;    // Laenge des Abzweigs inkl. Spitze
-    constexpr qreal kSpitze  = 3.5;    // Laenge der beiden Spitzenstriche
     constexpr qreal kRand    = 6.0;    // Abstand der Pfeilspitze zum Textrand
 
     const qreal xEnde   = width() - kRand;
@@ -184,14 +203,49 @@ void TextGutter::zeichneAst(QPainter* p, const QTextLayout& tl,
 
     p->drawLine(QPointF(xStrich, oben), QPointF(xStrich, unten));
 
+    //  Drei Striche mit runden Enden kosten je Fortsetzungszeile den Strichrechner (im Zug 9 % der Arbeit); ein je
+    //  Bruchteil der Geraetelage einmal gemalter Stempel ist sechsmal billiger, Abweichung hoechstens 1/255.
+    const QTransform t = p->transform();
+    const bool stempeln = t.type() <= QTransform::TxScale && qFuzzyCompare(t.m11(), t.m22());
+    if (stempeln) p->resetTransform();
     for (int i = 1; i < zeilen; ++i) {
         const QTextLine zeile = tl.lineAt(i);
         const qreal mitte = qRound(blockOben + zeile.y() + zeile.height() / 2.0) + 0.5;
-        p->drawLine(QPointF(xStrich, mitte), QPointF(xEnde, mitte));
-        p->drawLine(QPointF(xEnde, mitte), QPointF(xEnde - kSpitze, mitte - kSpitze));
-        p->drawLine(QPointF(xEnde, mitte), QPointF(xEnde - kSpitze, mitte + kSpitze));
+        if (!stempeln) {
+            p->drawLine(QPointF(xStrich, mitte), QPointF(xEnde, mitte));
+            p->drawLine(QPointF(xEnde, mitte), QPointF(xEnde - kSpitze, mitte - kSpitze));
+            p->drawLine(QPointF(xEnde, mitte), QPointF(xEnde - kSpitze, mitte + kSpitze));
+            continue;
+        }
+        const QPointF g = t.map(QPointF(xStrich, mitte));
+        const QPointF ganz(std::floor(g.x()), std::floor(g.y()));
+        const Stempel& s = stempel(stift, xEnde - xStrich, t.m11(), g - ganz);
+        p->drawImage(ganz.toPoint() + s.versatz, s.bild);
     }
     p->restore();
+}
+
+const TextGutter::Stempel& TextGutter::stempel(const QPen& stift, qreal laenge, qreal skala, QPointF bruch) {
+    const quint64 schluessel = (quint64(qRound(bruch.x() * 4096)) << 52) ^ (quint64(qRound(bruch.y() * 4096)) << 40)
+                             ^ (quint64(qRound(skala * 64)) << 32) ^ (quint64(qRound(laenge * 64)) << 20)
+                             ^ quint64(stift.color().rgba());
+    auto it = m_stempel.constFind(schluessel);
+    if (it != m_stempel.constEnd()) return *it;
+    if (m_stempel.size() >= 64) m_stempel.clear();
+    const int rand = int(std::ceil(stift.widthF() * skala)) + 1;
+    const int seite = int(std::ceil((laenge + kSpitze) * skala)) + 2 * rand;
+    QImage bild(seite, seite, QImage::Format_ARGB32_Premultiplied);
+    bild.fill(Qt::transparent);
+    QPainter q(&bild);
+    q.setRenderHint(QPainter::Antialiasing);
+    q.translate(rand + bruch.x(), seite / 2 + bruch.y());
+    q.scale(skala, skala);
+    q.setPen(stift);
+    q.drawLine(QPointF(0, 0), QPointF(laenge, 0));
+    q.drawLine(QPointF(laenge, 0), QPointF(laenge - kSpitze, -kSpitze));
+    q.drawLine(QPointF(laenge, 0), QPointF(laenge - kSpitze, kSpitze));
+    q.end();
+    return *m_stempel.insert(schluessel, {bild, QPoint(-rand, -(seite / 2))});
 }
 
 void TextGutter::setProblems(TextProblems* pr) {
@@ -210,7 +264,7 @@ void TextGutter::setProblemColor(const QColor& c) {
 }
 
 void TextGutter::paint(QPainter* p) {
-    p->fillRect(QRectF(0, 0, width(), height()), m_background);
+    if (m_background.alpha() != 255) p->fillRect(QRectF(0, 0, width(), height()), m_background);
     if (m_borderColor.alpha() > 0)
         p->fillRect(QRectF(width() - 1, 0, 1, height()), m_borderColor);
 
@@ -247,6 +301,15 @@ void TextGutter::paint(QPainter* p) {
 
     const qreal unten = m_contentY + height();
     const QFontMetricsF fm(m_font);
+    //  Wie drawText(Rechteck, rechts | mittig): Zeilenhoehe der Geraeteschrift, rechte Kante minus Breite.
+    const QFont geraeteSchrift(m_font, p->device());
+    const qreal schriftHoehe = QFontMetricsF(geraeteSchrift).height();
+    const QTransform t = p->transform();
+    if (m_nummernSkala != t.m11() || m_nummernSchrift != geraeteSchrift || m_nummern.size() > 2048) {
+        m_nummern.clear();
+        m_nummernSkala = t.m11();
+        m_nummernSchrift = geraeteSchrift;
+    }
 
     while (block.isValid()) {
         //  Zugeklappte Zeilen bekommen KEINE Nummer. Ihr Rechteck ist null hoch
@@ -267,9 +330,15 @@ void TextGutter::paint(QPainter* p) {
             const QColor farbe = kaputt ? m_problemColor
                                : aktiv  ? m_activeColor : m_textColor;
             p->setPen(farbe);
-            p->drawText(QRectF(0, y, width() - 10, zeilenhoehe),
-                        Qt::AlignRight | Qt::AlignVCenter,
-                        QString::number(block.blockNumber() + 1));
+            const int nummer = block.blockNumber() + 1;
+            auto nr = m_nummern.constFind(nummer);
+            if (nr == m_nummern.constEnd()) {
+                QStaticText neu(QString::number(nummer));
+                neu.setTextFormat(Qt::PlainText);
+                neu.prepare(t, geraeteSchrift);
+                nr = m_nummern.insert(nummer, neu);
+            }
+            p->drawStaticText(QPointF(width() - 10 - nr->size().width(), y + (zeilenhoehe - schriftHoehe) / 2), *nr);
 
             // In den Fortsetzungszeilen steht ein dünner senkrechter Strich mit kurzem Pfeil statt Leere: er zeigt, wie weit
             // eine logische Zeile reicht, ohne eine Nummer vorzutäuschen, die es dort nicht gibt.

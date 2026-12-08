@@ -91,6 +91,8 @@ private:
     std::atomic<int> m_gebaut{0};
     std::atomic<qint64> m_lebend{0};
     std::atomic<int> m_rohe{0};
+    std::atomic<int> m_maskenGlyphen{0};
+    bool m_masken = true;               // im Zug eigene Glyphenmasken statt drawGlyphRun (MG_EDITOR_MASKEN=0: Qt)
 
     void pruefeAktiv();
     void nimmSichtfenster();

@@ -3,8 +3,11 @@
 
 #include <QColor>
 #include <QFont>
+#include <QHash>
+#include <QImage>
 #include <QQuickPaintedItem>
 #include <QQuickTextDocument>
+#include <QStaticText>
 
 class QTextDocument;
 class QTextLayout;
@@ -57,7 +60,7 @@ class TextGutter : public QQuickPaintedItem {
     //  sonst den ganzen Text vor dem Cursor durchzaehlen.
     Q_PROPERTY(int cursorLine READ cursorLine NOTIFY cursorPositionChanged)
     Q_PROPERTY(int cursorColumn READ cursorColumn NOTIFY cursorPositionChanged)
-    Q_PROPERTY(int lineCount READ lineCount NOTIFY requiredWidthChanged)
+    Q_PROPERTY(int lineCount READ lineCount NOTIFY lineCountChanged)
 
 public:
     explicit TextGutter(QQuickItem* parent = nullptr);
@@ -106,14 +109,23 @@ signals:
     void styleChanged();
     void problemsItemChanged();
     void requiredWidthChanged();
+    void lineCountChanged();
     void placeholderLinesChanged();
 
 private:
+    void grundUebernehmen();
     QTextDocument* doc() const;
     void breiteNeuRechnen();
     //  Der Ast einer weich umgebrochenen Zeile (senkrechter Strich + Abzweige).
     void zeichneAst(QPainter* p, const QTextLayout& tl, qreal blockOben,
                     const QColor& farbe);
+    struct Stempel { QImage bild; QPoint versatz; };
+    const Stempel& stempel(const QPen& stift, qreal laenge, qreal skala, QPointF bruch);
+    QHash<quint64, Stempel> m_stempel;
+    //  Nummern einmal ausgelegt: drawText formt jede Nummer bei jedem Malen neu.
+    QHash<int, QStaticText> m_nummern;
+    QFont m_nummernSchrift;
+    qreal m_nummernSkala = 0;
 
     QQuickTextDocument* m_quickDoc = nullptr;
     qreal  m_contentY = 0;
@@ -128,6 +140,7 @@ private:
     QColor m_problemColor = QColor(228, 96, 96);
     qreal  m_requiredWidth = 40;
     int    m_letzteZeilenzahl = -1;
+    int    m_gemeldeteZeilen = -1;
     int    m_reservedLines = 0;
     int    m_placeholderLines = 0;
 };

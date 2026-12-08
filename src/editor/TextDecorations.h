@@ -5,15 +5,18 @@
 
 #include <QColor>
 #include <QFont>
-#include <QQuickPaintedItem>
+#include <QImage>
+#include <QQuickItem>
 #include <QQuickTextDocument>
+
+#include <vector>
 
 // Einrueckungshilfen, Faltmarken und Klammernpaare in EINEM Element - sie brauchen
 // dieselbe Maschinerie, ein zweiter Durchgang brachte nur Kosten. Gezeichnet wird
 // HINTER dem Text, damit die Schriftfarbe die des Faerbers bleibt.
 namespace mg::editor {
 
-class TextDecorations : public QQuickPaintedItem {
+class TextDecorations : public QQuickItem {
     Q_OBJECT
 
     Q_PROPERTY(QQuickTextDocument* document READ document WRITE setDocument NOTIFY documentChanged)
@@ -56,7 +59,7 @@ class TextDecorations : public QQuickPaintedItem {
 public:
     explicit TextDecorations(QQuickItem* parent = nullptr);
 
-    void paint(QPainter* p) override;
+    virtual void paint(QPainter* p);
 
     QQuickTextDocument* document() const { return m_quickDoc; }
     void setDocument(QQuickTextDocument* d);
@@ -127,6 +130,11 @@ signals:
     void styleChanged();
     void placeholderLinesChanged();
 
+protected:
+    QSGNode* updatePaintNode(QSGNode* alt, UpdatePaintNodeData*) override;
+    void geometryChange(const QRectF& neu, const QRectF& alt) override;
+    void itemChange(ItemChange change, const ItemChangeData& data) override;
+
 private:
     QTextDocument* doc() const;
     void klammernSuchen();
@@ -144,6 +152,7 @@ private:
     //  Rechteck der drei Punkte hinter einer zugeklappten Zeile - dieselbe
     //  Rechnung fuer das Malen UND fuer den Klick.
     QRectF markenRect(int startBlock) const;
+    void merke(const QRectF& r) { if (m_spuren) m_spuren->push_back(r); }
 
     QQuickTextDocument* m_quickDoc = nullptr;
     TextFoldBar*        m_foldBar = nullptr;
@@ -179,6 +188,11 @@ private:
 
     mg::search::Pattern m_suche;
     QSet<int>           m_trefferBereiche;   // Startbloecke mit Treffer darin
+
+    //  Malgrund in Geraetepixeln; ausserhalb von `m_baender` (letztes Bild) ist er durchsichtig.
+    QImage              m_bild;
+    std::vector<QRect>  m_baender;
+    std::vector<QRectF>* m_spuren = nullptr;  // Huellen der Zeichnungen, nur waehrend `updatePaintNode`
 };
 
 }  // namespace mg::editor
