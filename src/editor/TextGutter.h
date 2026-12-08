@@ -122,6 +122,8 @@ private:
     struct Stempel { QImage bild; QPoint versatz; };
     const Stempel& stempel(const QPen& stift, qreal laenge, qreal skala, QPointF bruch);
     QHash<quint64, Stempel> m_stempel;
+    bool strichStempeln(QPainter* p, const QPen& stift, const QTransform& t, QPointF oben, qreal unten);
+    QHash<QPair<quint64, QRgb>, QImage> m_striche;
     //  Nummern einmal ausgelegt: drawText formt jede Nummer bei jedem Malen neu.
     QHash<int, QStaticText> m_nummern;
     QFont m_nummernSchrift;

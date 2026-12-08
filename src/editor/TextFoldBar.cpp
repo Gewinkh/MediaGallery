@@ -24,7 +24,7 @@ constexpr qreal kPfeil = 5.0;
 
 TextFoldBar::TextFoldBar(QQuickItem* parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::LeftButton);
-    setAntialiasing(true);
+    //  Glaettung erst in paint(): mit ihr fuellt Qts Malknoten den Grund vorher ueber den Kantenrasterer statt flach.
     m_timer.setSingleShot(true);
     m_timer.setInterval(kSammelMs);
     connect(&m_timer, &QTimer::timeout, this, &TextFoldBar::neuErfassen);
@@ -385,6 +385,7 @@ void TextFoldBar::mousePressEvent(QMouseEvent* e) {
 }
 
 void TextFoldBar::paint(QPainter* p) {
+    p->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     if (m_background.alpha() != 255) p->fillRect(QRectF(0, 0, width(), height()), m_background);
     QTextDocument* d = doc();
     if (!d || m_bereiche.isEmpty()) return;

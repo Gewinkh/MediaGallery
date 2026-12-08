@@ -816,6 +816,7 @@ Item {
             }
             onTextChanged: {
                 if (!root._loading) root.dirty = true
+                if (!root._loading && root._findOpen && root._findStatus !== "") findZaehlen.restart()
                 editor._applyTranslit()
             }
             Keys.onPressed: function(e) {
@@ -877,6 +878,18 @@ Item {
         //  sichtbaren Zeilen). Ein Zeichenformat je Block kostete bei 10 000
         //  Zeilen 10,3 s, weil Qt dann das Dokument neu vermisst.
         onTriggered: decorations.setSearchTerm(findField.text, root._findCase)
+    }
+
+    //  Getippt oder geloescht bei offener Suche: nur die Zahl "3 von 10" neu, Auswahl und Rollstand bleiben.
+    Timer {
+        id: findZaehlen
+        interval: 250
+        onTriggered: {
+            if (!root._findOpen || findField.text.length === 0) return
+            const r = syntax.findNext(findField.text, editor.selectionStart, root._findCase, root._findWords, false)
+            root._findStatus = r.found ? App.uiText(App.language, "EditorFindCounter").arg(r.index).arg(r.total)
+                                       : App.uiText(App.language, "EditorFindNoMatch")
+        }
     }
 
     Rectangle {
@@ -1041,6 +1054,7 @@ Item {
                                    Editor.gutterText.b, 0.25) }
 
         Row {
+            id: statusLinks
             anchors { left: parent.left; leftMargin: 10
                       verticalCenter: parent.verticalCenter }
             spacing: 14
@@ -1098,8 +1112,12 @@ Item {
         }
 
         Text {
-            anchors { right: parent.right; rightMargin: 10
+            //  Links an den Feldern nur, solange sichtbar: verborgen wurde der lange Satz sonst bei jedem Teilerschritt neu
+            //  gekuerzt. Eine Breite aus `implicitWidth` oder dem eigenen `visible` blieb 0 (Bindungsschleife).
+            anchors { left: root._readOnly ? statusLinks.right : undefined; leftMargin: 24
+                      right: parent.right; rightMargin: 10
                       verticalCenter: parent.verticalCenter }
+            horizontalAlignment: Text.AlignRight
             visible: root._readOnly
             //  Die Ablage ist nicht zu gross - sie wird nur angezeigt.
             text: App.uiText(App.language,
@@ -1109,8 +1127,6 @@ Item {
             color: Qt.rgba(1, 0.72, 0.45, 1)
             font.pixelSize: 11
             elide: Text.ElideRight
-            //  Verborgen ohne Breitenbindung: der lange Hinweis wurde sonst bei jedem Teilerschritt neu gekuerzt.
-            width: visible ? Math.min(implicitWidth, statusBar.width * 0.6) : 0
         }
     }
 

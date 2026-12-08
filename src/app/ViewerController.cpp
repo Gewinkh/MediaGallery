@@ -565,7 +565,7 @@ void ViewerController::exportFilesToPdf(const QStringList& paths, bool native, b
                    + QStringLiteral(" (%1).pdf").arg(n);
         vergeben.insert(ziel);
         const QString e = QFileInfo(src).suffix().toLower();
-        const Art art = (e == u"md" || e == u"markdown") ? Art::Markdown
+        const Art art = (e == u"md" || e == u"markdown" || e == u"mmd") ? Art::Markdown
                       : isTableFile(src)                 ? Art::Tabelle : Art::Text;
         auftraege.append({src, ziel, art, textStil(src, QColor(Qt::black), native)});
     }
@@ -608,7 +608,7 @@ void ViewerController::exportFilesToPdf(const QStringList& paths, bool native, b
                         mg::editor::md::PdfOptions o;
                         o.print = !native;
                         o.landscape = landscape;
-                        ok = mg::editor::md::writePdf(mg::editor::md::parse(text), mdStile[i], o, a.ziel,
+                        ok = mg::editor::md::writePdf(mg::editor::md::parseDatei(a.quelle, text), mdStile[i], o, a.ziel,
                                                       nullptr, abbruch.get()) > 0;
                     } else {
                         ok = TextPdf::exportToPdf(text, a.ziel, a.textStil, tabBreite, nullptr,

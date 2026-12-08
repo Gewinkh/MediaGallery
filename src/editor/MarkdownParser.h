@@ -12,7 +12,7 @@ namespace mg::editor::md {
 enum class Align : quint8 { None, Left, Center, Right };
 
 struct Block {
-    enum Kind : quint8 { Paragraph, Heading, Code, Quote, List, Item, Table, Rule, Details, FrontMatter };
+    enum Kind : quint8 { Paragraph, Heading, Code, Quote, List, Item, Table, Rule, Details, FrontMatter, Term, Definition };
     Kind kind = Paragraph;
     int  level = 0;                  // Heading 1-6
     QString text;                    // Absatz/Ueberschrift/Summary als Inline-Rohtext, Code als Inhalt
@@ -48,10 +48,13 @@ struct Document {
 };
 
 Document parse(QStringView source);
+// `.mmd` mit Diagrammkopf: jedes Diagramm ein `mermaid`-Block; alles andere wie `parse`.
+Document parseDatei(QStringView pfad, QStringView source);
 
 enum InlineFlag : quint16 {
     Bold = 1, Italic = 2, Strike = 4, Code = 8, Sub = 16, Sup = 32,
-    Kbd = 64, Underline = 128, Mark = 256
+    Kbd = 64, Underline = 128, Mark = 256,
+    Balken = 512, BalkenRest = 1024   // `<progress>`: gefuellter und offener Teil
 };
 
 struct Run {

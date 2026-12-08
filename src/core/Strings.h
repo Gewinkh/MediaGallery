@@ -790,6 +790,10 @@ enum class StringKey {
     SettingsViewMdTablesHint,
     MdTablesSlim,
     MdTablesFull,
+    SettingsViewMdDiagrams,    // Einstellungen: Linienstil der Mermaid-Diagramme
+    SettingsViewMdDiagramsHint,
+    MdDiagramsClean,
+    MdDiagramsNatural,
     SettingsPdfPageEditLabel,   // Einstellungen ▸ Editor (PDF): Label über den Radios
     SettingsPdfPageEditHint,    // Einstellungen: Hinweistext
     SettingsPdfExportLabel,     // Einstellungen ▸ Editor (PDF): Label über den Export-Radios

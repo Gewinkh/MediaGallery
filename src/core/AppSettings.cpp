@@ -700,6 +700,12 @@ void AppSettings::setMarkdownTablesFull(bool v) {
     m_settings.setValue("ui/markdownTablesFull", v);
     emit markdownTablesChanged();
 }
+bool AppSettings::markdownDiagramsCurved() const { return m_settings.value("ui/markdownDiagramsCurved", false).toBool(); }
+void AppSettings::setMarkdownDiagramsCurved(bool v) {
+    if (v == markdownDiagramsCurved()) return;
+    m_settings.setValue("ui/markdownDiagramsCurved", v);
+    emit markdownDiagramsChanged();
+}
 
 int  AppSettings::manualAreaWidth()  const { return m_settings.value("grid/manualAreaWidth", 800).toInt(); }
 void AppSettings::setManualAreaWidth(int w) { m_settings.setValue("grid/manualAreaWidth", qMax(40, w)); }

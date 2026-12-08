@@ -273,11 +273,15 @@ Rectangle {
         root._spaltenBreite = root.width
         rowModel.keepInPlace(-1)
     }
+    //  Unter einer offenen Datei verdeckt: kein Umschreiben der Zeilen (jeder Zug baute Kachelzeilen samt Vorschaubildern),
+    //  beim Aufdecken einmal nachholen.
     onWidthChanged: {
+        _reportTileLimit()
+        if (!visible) return
         _bewegt()
         if (!breiteRuhe.running) { root._breiteUebergeben(); breiteRuhe.start() }
-        _reportTileLimit()
     }
+    onVisibleChanged: if (visible && root._spaltenBreite !== width) root._breiteUebergeben()
     onHeightChanged: _reportTileLimit()
     Component.onCompleted: _reportTileLimit()
 

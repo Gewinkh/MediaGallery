@@ -40,6 +40,8 @@ void TextMinimap::setDocument(QQuickTextDocument* d) {
         disconnect(alt, nullptr, this, nullptr);
 
     m_quickDoc = d;
+    //  Die Zaehlung gehoert dem alten Dokument: ein im Faden geladenes kam mit einem Block, die Spalte blieb dabei.
+    m_zaehlungAlt = true;
     //  Ein im Faden geladenes Dokument tauscht den Inhalt hinter demselben `d`: dann wie neu gesetzt anhaengen.
     if (d)
         connect(d, &QQuickTextDocument::textDocumentChanged, this, [this, d] {

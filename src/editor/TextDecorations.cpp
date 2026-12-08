@@ -17,6 +17,7 @@
 #include <QVarLengthArray>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace mg::editor {
@@ -367,6 +368,12 @@ void TextDecorations::zeichneHilfen(QPainter* p) {
 
     p->setPen(Qt::NoPen);
     p->setBrush(m_guideColor);
+    //  Linien auf ganze Geraetepixel: bei 7,8 px je Leerzeichen lagen sie zwischen zwei Pixeln, die Glaettung machte
+    //  manche doppelt so breit und blasser als ihre Nachbarn.
+    const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.0;
+    const qreal linieB = qMax(1.0, std::round(dpr)) / dpr;
+    const bool aa = p->testRenderHint(QPainter::Antialiasing);
+    p->setRenderHint(QPainter::Antialiasing, false);
 
     // Beim ERSTEN SICHTBAREN Block anfangen, nicht vorne im Dokument: der Durchgang lief sonst je Bild über alle
     // Blöcke - bei 20.000 Zeilen bei jedem Scrollschritt spürbar. `hitTest` findet die Stelle direkt.
@@ -401,13 +408,14 @@ void TextDecorations::zeichneHilfen(QPainter* p) {
         // Je Stufe eine Linie; Stufe 0 bekommt keine, dort steht schon die Nummernspalte. Nur bis EINE Stufe vor der
         // eigenen Einrückung - eine Linie auf dem ersten Zeichen stünde im Text statt daneben.
         for (int s = 1; s * m_tabWidth < spalte; ++s) {
-            const qreal x = m_leftPad + s * stufe;
+            const qreal x = std::round((m_leftPad + s * stufe) * dpr) / dpr;
             if (x > width()) break;
-            const QRectF r(x, y, 1.0, bb.height());
+            const QRectF r(x, y, linieB, bb.height());
             p->drawRect(r);
             merke(r);
         }
     }
+    p->setRenderHint(QPainter::Antialiasing, aa);
 }
 
 QRectF TextDecorations::markenRect(int startBlock) const {

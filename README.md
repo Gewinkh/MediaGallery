@@ -149,8 +149,14 @@ with ▸ Change All* if you want it there.
 ## Changelog
 
 ### Latest
-- **New**: **macOS**: MediaGallery can now be opened from Finder's *Open With* menu for images, audio, video, PDF, Word, text files and folders. Files can also be opened by dropping them onto the Dock icon. They open in the existing window, with the containing folder in the gallery and the selected file in full screen. `cmake --install build` now installs the app to `/Applications` without changing existing default apps.
-- **Fix**: **macOS**: Fixed building with Apple's compiler by replacing an unsupported standard-library feature in the HTML view. Fresh checkouts now build without requiring an extra placeholder file. Also fixed fast table search on Apple Silicon: all three test cells are now found after testing with over 51 million comparisons.
+
+- **New**: **Markdown**: Mermaid flowcharts are now rendered as diagrams with shapes, labelled arrows and groups, using the editor's colours and sharp vector graphics when saving as PDF. Wide diagrams remain readable and can be dragged sideways. `Ctrl+wheel` zooms around the pointer. Other Mermaid diagram types still show their source code.
+- **New**: **Mermaid files**: `.mmd` files now open in the viewer, displaying diagrams vertically with headings. The source text supports Mermaid colours and folding, and PDF export uses vector graphics.
+- **Improvement**: **Markdown**: Mermaid diagrams now support two line styles: clean right angles or natural curves. Boxes, groups and labels have a calmer appearance. The table of contents now includes all six heading levels. Definition lists, `<progress>` bars and consecutive footnotes are now displayed correctly.
+- **Fix**: **Markdown**: Text selection over inline code is now clearly visible instead of being covered by the code background.
+- **Fix**: **Text editor**: The overview column of large files now responds across its entire height. Storage-file read-only hints are visible without covering status bar labels. Search counts update correctly after edits, and indent guides now have consistent thickness.
+- **Improvement**: **Split screen**: The first divider movement no longer stutters when a file is open over the gallery. The hidden gallery now rearranges only when shown again, halving the longest pause at the start of a drag.
+- **Improvement**: **Text editor**: Dragging the divider with two large raw-text files uses about 4 % less CPU. The wrap indicator in the line-number column is now assembled from pre-drawn pieces instead of being redrawn every frame.
 
 ---
 

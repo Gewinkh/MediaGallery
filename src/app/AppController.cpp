@@ -63,6 +63,7 @@ AppController::AppController(ISettings& settings, QObject* parent)
     connect(&as, &AppSettings::tileSizeChanged,        this, &AppController::tileSizeChanged);
     connect(&as, &AppSettings::tileArrangementChanged, this, &AppController::tileArrangementChanged);
     connect(&as, &AppSettings::markdownTablesChanged, this, &AppController::markdownTablesChanged);
+    connect(&as, &AppSettings::markdownDiagramsChanged, this, &AppController::markdownDiagramsChanged);
     connect(&as, &AppSettings::autoSaveSettingsChanged, this, &AppController::autoSaveChanged);
 
     m_panesModel = new PaneListModel(m_panes, this);
@@ -1468,6 +1469,13 @@ bool AppController::markdownTablesFull() const { return AppSettings::instance().
 
 void AppController::setMarkdownTablesFull(bool full) {
     AppSettings::instance().setMarkdownTablesFull(full);
+    m_settings.sync();
+}
+
+bool AppController::markdownDiagramsCurved() const { return AppSettings::instance().markdownDiagramsCurved(); }
+
+void AppController::setMarkdownDiagramsCurved(bool curved) {
+    AppSettings::instance().setMarkdownDiagramsCurved(curved);
     m_settings.sync();
 }
 

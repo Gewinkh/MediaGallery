@@ -282,6 +282,8 @@ add_library(mg_lib STATIC
     src/editor/MarkdownParser.h
     src/editor/MarkdownRender.cpp
     src/editor/MarkdownRender.h
+    src/editor/MermaidDiagramm.cpp
+    src/editor/MermaidDiagramm.h
     src/editor/MarkdownView.cpp
     src/editor/MarkdownView.h
     src/editor/MarkdownToc.cpp

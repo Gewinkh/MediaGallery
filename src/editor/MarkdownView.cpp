@@ -39,6 +39,7 @@
 #include <QTextCursor>
 #include <QTextLayout>
 #include <QTextList>
+#include <QTimer>
 #include <QTextDocument>
 #include <QTextFrame>
 #include <QTextTable>
@@ -93,7 +94,7 @@ public:
         }
         if (m_abort->load()) return;
         if (r->ok) {
-            const md::Document doc = md::parse(r->text);
+            const md::Document doc = md::parseDatei(m_path, r->text);
             if (m_abort->load()) return;
             md::RenderedDocument* d = md::buildDocument(doc, m_style, m_abort.get());
             if (m_tocBreite > 0 && md::hatVerzeichnis(*d)) m_vorgabe.width = m_tocBreite;
@@ -321,6 +322,7 @@ MarkdownView::MarkdownView(QObject* parent) : QObject(parent) {
     m_pdfPool.setExpiryTimeout(0);
     connect(&AppSettings::instance(), &AppSettings::languageChanged, this, [this] { start(false); });
     connect(&AppSettings::instance(), &AppSettings::markdownTablesChanged, this, [this] { start(false); });
+    connect(&AppSettings::instance(), &AppSettings::markdownDiagramsChanged, this, [this] { start(false); });
     if (EditorController* c = activeController())
         connect(c, &EditorController::paletteChanged, this, [this] { start(false); });
 }
@@ -341,6 +343,7 @@ void MarkdownView::setSource(const QString& pathOrUrl) {
     m_text.clear();
     m_textValid = false;
     m_flipped.clear();
+    m_diagrammSichten.clear();
     m_truncated = false;
     m_failed = false;
     emit sourceChanged();
@@ -353,6 +356,7 @@ void MarkdownView::setSource(const QString& pathOrUrl) {
             m_ownDoc->codeBoxes.clear();
             m_ownDoc->tables.clear();
             m_ownDoc->headings.clear();
+            m_ownDoc->diagramme.clear();
             m_ownDoc->clear();
         }
         ++m_vorschauGen;
@@ -465,7 +469,8 @@ void MarkdownView::start(bool readFile) {
 
     md::RenderStyle st = renderStyle();
     st.qtTableLines = false;
-    st.eigeneToenung = eigeneToenung();
+    //  Auf jedem Backend selbst: Qts Textknoten malte die Toenung von Inline-Code ueber die Markierung.
+    st.eigeneToenung = s_toenungTest != 0;
 
     m_abort = std::make_shared<std::atomic<bool>>(false);
     m_busy = true;
@@ -478,6 +483,8 @@ void MarkdownView::start(bool readFile) {
         vorgabe.width = m_targetWidth > 0 ? m_targetWidth : edit->width();
     vorgabe.option = m_quickDoc->textDocument()->defaultTextOption();
     vorgabe.ohneRichtung = QGuiApplication::inputMethod()->inputDirection();
+    for (auto it = m_diagrammSichten.cbegin(); it != m_diagrammSichten.cend(); ++it)
+        if (it->zoom != 1) vorgabe.diagrammZoom.insert(it.key(), it->zoom);
     if (kLog) qInfo("[md] start lesen=%d gen=%d breite=%.0f %s", int(readFile), m_generation, vorgabe.width, qPrintable(m_source));
     m_pool.start(new RenderTask(this, m_source, readFile ? QString() : m_text, readFile, std::move(st), vorgabe,
                                 m_tocTargetWidth, m_abort,
@@ -511,6 +518,7 @@ md::RenderStyle MarkdownView::styleFor(const QString& source, const QSet<int>& f
     st.baseDir = QFileInfo(source).absolutePath();
     st.flipped = flipped;
     st.fullTables = AppSettings::instance().markdownTablesFull();
+    st.diagramsCurved = AppSettings::instance().markdownDiagramsCurved();
     st.showLabel = Strings::get(StringKey::MarkdownDetailsShow);
     st.hideLabel = Strings::get(StringKey::MarkdownDetailsHide);
     return st;
@@ -572,9 +580,10 @@ void MarkdownView::runPdf(PdfArt art, const QString& target, const md::PdfOption
         juengste = std::make_shared<std::atomic<bool>>(false);
         stopp = juengste;
     }
-    t->work = [self, art, text = m_text, st = renderStyle(), opt, target, generation, abort = m_pdfAbort, stopp] {
+    t->work = [self, art, text = m_text, quelle = m_source, st = renderStyle(), opt, target, generation, abort = m_pdfAbort,
+               stopp] {
         QString err;
-        const int seiten = md::writePdf(md::parse(text), st, opt, target, &err, stopp.get());
+        const int seiten = md::writePdf(md::parseDatei(quelle, text), st, opt, target, &err, stopp.get());
         if (abort->load()) return;
         QMetaObject::invokeMethod(self, [self, art, seiten, err, target, generation] {
             if (!self) return;
@@ -887,9 +896,17 @@ QSGNode* MarkdownGrid::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
 
 const md::RenderedDocument* MarkdownView::shownDocument() const { return m_ready ? m_ownDoc.data() : nullptr; }
 
+void MarkdownView::diagrammHoeheAnwenden(int i) {
+    if (!m_ready || !m_ownDoc || i < 0 || i >= m_ownDoc->diagramme.size()) return;
+    const QHash<int, qreal> zoom{{i, m_diagrammSichten.value(i).zoom}};
+    md::diagrammeEinpassen(*m_ownDoc, m_ownDoc->textWidth(), 0, &zoom, i);
+}
+
 MarkdownViewport::MarkdownViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
     setFiltersChildMouseEvents(true);
+    //  Nach dem Griff eines Diagramm-Zugs gehen Zug und Loslassen an die Ansicht; ohne Knopf stellte Qt sie nie zu.
+    setAcceptedMouseButtons(Qt::LeftButton);
 }
 
 //  Qts Treffer im Abstand zwischen Absaetzen oder im Kopf eines Code-Kastens springt an Anfang bzw. Ende eines Blocks,
@@ -935,15 +952,119 @@ QTextBlock MarkdownViewport::kaestchenBei(QPointF p) const {
     return {};
 }
 
+//  Wie `bild`: die Breite steht in der Zeile, die Hoehe folgt dem Seitenverhaeltnis des Platzhalters.
+int MarkdownViewport::diagrammBei(QPointF p, QRectF* kasten, QTextImageFormat* f) const {
+    const md::RenderedDocument* doc = m_view ? m_view->shownDocument() : nullptr;
+    if (!doc || doc->diagramme.isEmpty() || m_revision != m_view->revision()) return -1;
+    for (const Stueck& s : m_bloecke) {
+        const QTextLayout* tl = s.tl ? s.tl : s.block.layout();
+        if (!tl || tl->lineCount() == 0 || p.y() < s.pos.y() || p.y() > s.pos.y() + tl->boundingRect().bottom()) continue;
+        for (int i = 0; i < doc->diagramme.size(); ++i) {
+            if (doc->diagramme[i].block != s.block) continue;
+            const QTextImageFormat bf = s.block.begin().fragment().charFormat().toImageFormat();
+            const QTextLine z = tl->lineForTextPosition(0);
+            if (!bf.isValid() || bf.width() <= 0 || !z.isValid()) return -1;
+            const qreal a = z.cursorToX(0), e = z.cursorToX(1);
+            const qreal bw = std::abs(e - a), h = bf.height() * bw / bf.width();
+            const QRectF r(s.pos.x() + std::min(a, e), s.pos.y() + z.y() + z.ascent() - h, bw, h);
+            if (!r.contains(p)) return -1;
+            if (kasten) *kasten = r;
+            if (f) *f = bf;
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool MarkdownViewport::diagrammRad(QPointF p, qreal stufen, qreal dx, qreal dy) {
+    QRectF r;
+    QTextImageFormat f;
+    const int i = diagrammBei(p, &r, &f);
+    return i >= 0 && diagrammSchieben(i, r, f, p, stufen, QPointF(dx, dy));
+}
+
+//  Um `p` zoomen `stufen` Rastungen, sonst verschiebt `weg` den Ausschnitt. Waechst der Kasten mit dem Zoom, legt die
+//  Ansicht ab dem Diagramm neu aus; sein oberer Rand bleibt stehen.
+bool MarkdownViewport::diagrammSchieben(int i, const QRectF& kasten, const QTextImageFormat& f, QPointF p, qreal stufen,
+                                        QPointF weg) {
+    const md::RenderedDocument* doc = m_view ? m_view->shownDocument() : nullptr;
+    if (!doc || i < 0 || i >= doc->diagramme.size() || f.width() <= 0) return false;
+    const md::DiagrammBild& d = doc->diagramme[i];
+    md::DiagrammSicht& s = m_view->diagrammSichten()[i];
+    const md::DiagrammSicht vorher = s;
+    const qreal grund = md::diagrammGrund(f, kasten.width());
+    const qreal m = md::diagrammBegrenzen(d, kasten.size(), grund, s);
+    QSizeF neu = kasten.size();
+    if (stufen != 0) {
+        //  Der Punkt unter dem Zeiger bleibt stehen; 15 % je Rastung wie der PDF-Zoom.
+        const QPointF q = p - kasten.topLeft();
+        const QPointF punkt = s.mitte + (q - QPointF(kasten.width(), kasten.height()) / 2) / m;
+        s.zoom *= std::pow(1.15, stufen);
+        md::diagrammBegrenzen(d, neu, grund, s);
+        const qreal k = kasten.width() / f.width();
+        neu.setHeight(md::diagrammHoehe(d, f.property(md::kDiagrammGrund).toReal(), s.zoom) * k);
+        s.mitte = punkt - (q - QPointF(neu.width(), neu.height()) / 2) / md::diagrammBegrenzen(d, neu, grund, s);
+    } else {
+        if (!md::diagrammUeberstehend(d, kasten.size(), grund, s)) return false;
+        s.mitte += weg / m;
+    }
+    md::diagrammBegrenzen(d, neu, grund, s);
+    if (s.zoom != vorher.zoom || s.mitte != vorher.mitte) {
+        ++s.stand;
+        if (neu.height() != kasten.height()) m_view->diagrammHoeheAnwenden(i);
+        m_neu << d.block.blockNumber();
+        update();
+    }
+    return true;
+}
+
+bool MarkdownViewport::diagrammZiehbar(QPointF p) const {
+    QRectF r;
+    QTextImageFormat f;
+    const int i = diagrammBei(p, &r, &f);
+    return i >= 0 && md::diagrammUeberstehend(m_view->shownDocument()->diagramme[i], r.size(),
+                                              md::diagrammGrund(f, r.width()), m_view->diagrammSichten().value(i));
+}
+
+//  Der Inhalt folgt dem Zeiger, auch ueber den Kastenrand hinaus.
+bool MarkdownViewport::diagrammZiehen(QPointF p) {
+    if (m_ziehDiagramm < 0) return false;
+    diagrammSchieben(m_ziehDiagramm, m_ziehKasten, m_ziehFormat, p, 0, m_ziehPunkt - p);
+    m_ziehPunkt = p;
+    return true;
+}
+
+void MarkdownViewport::mouseMoveEvent(QMouseEvent* e) {
+    if (!diagrammZiehen(e->position())) e->ignore();
+}
+
+void MarkdownViewport::mouseReleaseEvent(QMouseEvent* e) {
+    if (m_ziehDiagramm < 0) {
+        e->ignore();
+        return;
+    }
+    m_ziehDiagramm = -1;
+    setKeepMouseGrab(false);
+}
+
 bool MarkdownViewport::childMouseEventFilter(QQuickItem* item, QEvent* e) {
     if (item != m_text) return false;
     switch (e->type()) {
     case QEvent::MouseButtonPress: {
         const auto* me = static_cast<QMouseEvent*>(e);
         if (me->button() == Qt::LeftButton) {
-            const QTextBlock b = kaestchenBei(mapFromScene(me->scenePosition()));
+            const QPointF p = mapFromScene(me->scenePosition());
+            const QTextBlock b = kaestchenBei(p);
             if (b.isValid() && m_view->toggleTask(b)) {
                 m_zug = false;
+                return true;
+            }
+            if (diagrammZiehbar(p)) {
+                m_ziehDiagramm = diagrammBei(p, &m_ziehKasten, &m_ziehFormat);
+                m_ziehPunkt = p;
+                m_zug = false;
+                grabMouse();
+                setKeepMouseGrab(true);
                 return true;
             }
         }
@@ -959,9 +1080,15 @@ bool MarkdownViewport::childMouseEventFilter(QQuickItem* item, QEvent* e) {
         return false;
     case QEvent::MouseButtonRelease:
         m_zug = false;
+        if (m_ziehDiagramm >= 0) {
+            m_ziehDiagramm = -1;
+            setKeepMouseGrab(false);
+            return true;
+        }
         return false;
     case QEvent::MouseMove: {
         const auto* me = static_cast<QMouseEvent*>(e);
+        if (diagrammZiehen(mapFromScene(me->scenePosition()))) return true;
         if (!m_zug || !(me->buttons() & Qt::LeftButton)) return false;
         const int pos = naechsteStelle(m_text->mapFromScene(me->scenePosition()));
         if (pos < 0) return false;
@@ -1057,6 +1184,7 @@ void MarkdownViewport::follow(bool erzwungen) {
     if (neuesDok) {
         m_abschnitte.clear();
         m_bloecke.clear();
+        m_ziehDiagramm = -1;
         erzwungen = true;
     }
     if (vorschau()) {
@@ -1427,6 +1555,15 @@ namespace {
 // Wurzel der eigenen Zeichnung: Flaechen unten, darueber je Block ein Teil, der bleibt, solange der Block im Bereich
 // liegt. Transformknoten statt schlichter: Qts Software-Renderer kennt nur deren Lage, neue Kinder eines schlichten
 // zeichnete er ohne die Lage der Ansicht. Die Bildtexturen bleiben bis zum naechsten Dokument.
+// Diagramme werden in der sichtbaren Groesse gemalt; aendert sie sich Bild fuer Bild (Teiler), bleibt das alte Bild
+// skaliert stehen und wird erst gemalt, wenn zwei Bilder dieselbe Groesse wollen.
+struct DiagrammStand {
+    QHash<QString, QSize> wunsch;
+    QHash<QString, int> gemalt;   // `DiagrammSicht::stand` der Textur
+    QList<int> spaeter;   // Bloecke, die nach der Ruhe neu gebaut werden
+    const QHash<int, md::DiagrammSicht>* sichten = nullptr;   // nur waehrend updatePaintNode, der GUI-Faden steht
+};
+
 class Zeichnung : public QSGTransformNode {
 public:
     Zeichnung() {
@@ -1446,6 +1583,7 @@ public:
     QSGTransformNode* text = new QSGTransformNode;
     QHash<int, Teil> teile;            // nach Blocknummer
     QHash<QString, QSGTexture*> bilder;
+    DiagrammStand diagramme;
     int revision = -1;
     int stand = -1;
 
@@ -1556,9 +1694,53 @@ void hochTief(QSGTextNode* text, QPointF pos, const QTextLayout* tl, const QText
 
 // Ein eingebettetes Bild: Qt verkleinert breite Bilder beim Auslegen; die Breite steht in der Zeile, die Hoehe folgt
 // dem Seitenverhaeltnis. Die Textur bleibt bis zum naechsten Dokument.
-void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, QSGNode* wurzel, QPointF pos, const QTextLayout* tl,
-          const QTextFragment& frag, int blockPos, const QTextDocument& doc) {
+void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand& ds, QSGNode* wurzel, QPointF pos,
+          const QTextLayout* tl, const QTextFragment& frag, const QTextBlock& block, const QTextDocument& doc) {
+    const int blockPos = block.position();
     const QTextImageFormat bf = frag.charFormat().toImageFormat();
+    const auto& rdoc = static_cast<const md::RenderedDocument&>(doc);
+    if (const md::DiagrammBild* dg = md::diagrammZu(rdoc, bf.name())) {
+        //  Aus `tl` wie die anderen Bilder: im Teiler-Vorschau ist es nicht das Blocklayout.
+        const int rel = frag.position() - blockPos;
+        const QTextLine z = tl->lineForTextPosition(rel);
+        if (!z.isValid() || bf.width() <= 0) return;
+        const qreal a = z.cursorToX(rel), e = z.cursorToX(rel + 1);
+        const qreal bw = std::abs(e - a);
+        const QRectF lage(pos.x() + qMin(a, e), 0, bw, bf.height() * bw / bf.width());
+        if (lage.isEmpty()) return;
+        const qreal dpr = win->effectiveDevicePixelRatio();
+        const QSize px(qMax(1, qCeil(lage.width() * dpr - 0.01)), qMax(1, qCeil(lage.height() * dpr - 0.01)));
+        QSGTexture*& tex = bilder[bf.name()];
+        QSize& wunsch = ds.wunsch[bf.name()];
+        const md::DiagrammSicht sicht = ds.sichten ? ds.sichten->value(int(dg - rdoc.diagramme.constData()))
+                                                   : md::DiagrammSicht{};
+        int& gemalt = ds.gemalt[bf.name()];
+        //  Ein Zoom malt sofort, auch wenn er den Kasten vergroessert; nur Teilerschritte warten auf Ruhe.
+        if (!tex || gemalt != sicht.stand || (tex->textureSize() != px && wunsch == px)) {
+            //  Deckend (RGB32): der Software-Renderer kopiert es ohne Mischen.
+            QImage img(px, QImage::Format_RGB32);
+            img.fill(rdoc.diagrammFarben.grund);
+            QPainter p(&img);
+            md::maleDiagramm(p, rdoc, *dg, QRectF(0, 0, px.width(), px.height()), &sicht,
+                             md::diagrammGrund(bf, px.width()));
+            p.end();
+            gemalt = sicht.stand;
+            delete tex;
+            tex = win->createTextureFromImage(img);
+        } else if (tex->textureSize() != px) {
+            ds.spaeter.append(block.blockNumber());
+        }
+        wunsch = px;
+        QSGImageNode* n = win->createImageNode();
+        n->setTexture(tex);
+        //  Bild in Geraetepixeln so gross wie die Flaeche: ohne Skalierung nimmt der Software-Renderer den Kopierweg.
+        const bool passt = tex->textureSize() == px;
+        n->setFiltering(passt ? QSGTexture::Nearest : QSGTexture::Linear);
+        const QSizeF g = passt ? QSizeF(px) / dpr : lage.size();
+        n->setRect(QRectF(QPointF(lage.x(), pos.y() + z.y() + z.ascent() - lage.height()), g));
+        wurzel->appendChildNode(n);
+        return;
+    }
     QSGTexture*& tex = bilder[bf.name()];
     if (!tex) {
         const QImage img = doc.resource(QTextDocument::ImageResource, QUrl(bf.name())).value<QImage>();
@@ -1581,7 +1763,7 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, QSGNode* wurze
 }
 
 // Ein Block samt Markierung, Aufzaehlungszeichen, Hochgestelltem und Bildern.
-QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, const md::RenderedDocument& doc,
+QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand& ds, const md::RenderedDocument& doc,
                        const QTextBlock& block, QTextLayout* tl, QPointF pos, int von, int bis, int erste, int anzahl,
                        const QColor& selFarbe, int renderType) {
     auto* knoten = new QSGTransformNode;
@@ -1593,40 +1775,16 @@ QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, c
         const QTextFragment frag = it.fragment();
         const QTextCharFormat cf = frag.charFormat();
         if (cf.isImageFormat()) {
-            bild(win, bilder, knoten, pos, tl, frag, block.position(), doc);
+            bild(win, bilder, ds, knoten, pos, tl, frag, block, doc);
             continue;
         }
         const int lage = cf.verticalAlignment();
         if (lage == QTextCharFormat::AlignSuperScript || lage == QTextCharFormat::AlignSubScript) hochtief << frag;
     }
-    //  Die Markierung immer selbst, unter dem Text: Qt 6.12 liest den Zaehler von addTextLayout als Ende und zeichnete
-    //  ab Zeilenmitte nichts oder zu kurz. Je Glyphenlauf eine Flaeche, damit gemischte Laufrichtungen stimmen.
     const int ende = anzahl < 0 ? tl->lineCount() : erste + anzahl;
-    if (bis > von) {
-        for (int i = erste; i < ende; ++i) {
-            const QTextLine z = tl->lineAt(i);
-            const int a = qMax(von, z.textStart());
-            const int e = qMin(bis, z.textStart() + z.textLength());
-            if (e <= a) continue;
-            for (const QGlyphRun& lauf : z.glyphRuns(a, e - a)) {
-                const QList<QPointF> lage = lauf.positions();
-                const QList<QPointF> vor = lauf.rawFont().advancesForGlyphIndexes(lauf.glyphIndexes());
-                if (lage.isEmpty() || vor.size() != lage.size()) continue;
-                qreal links = lage[0].x(), rechts = lage[0].x() + vor[0].x();
-                for (qsizetype g = 1; g < lage.size(); ++g) {
-                    links = qMin(links, lage[g].x());
-                    rechts = qMax(rechts, lage[g].x() + vor[g].x());
-                }
-                QSGRectangleNode* n = win->createRectangleNode();
-                n->setRect(QRectF(pos.x() + links, pos.y() + z.y(), rechts - links, z.height()));
-                n->setColor(selFarbe);
-                knoten->appendChildNode(n);
-            }
-        }
-    }
-    //  Toenungen (nur Software, `eigeneToenung`) ueber der Markierung wie bei Qt, aber als Bild mit Alphakanal: Qts
-    //  deckende Flaechen zerstueckelten je Bild die verdeckte Region aller Knoten darunter. Lage wie Qts: Breite des
-    //  Glyphenlaufs, Hoehe der Zeile, nach aussen gerundet (pixelgleich geprueft).
+    //  Toenungen (`eigeneToenung`) als Bild mit Alphakanal: Qts deckende Flaechen zerstueckelten je Bild die verdeckte
+    //  Region aller Knoten darunter. Lage wie Qts: Breite des Glyphenlaufs, Hoehe der Zeile, nach aussen
+    //  gerundet (pixelgleich geprueft).
     for (const QTextLayout::FormatRange& r : tl->formats()) {
         const QRgb hinten = r.format.property(md::kHintergrund).toUInt();
         if (!qAlpha(hinten)) continue;
@@ -1649,6 +1807,37 @@ QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, c
                 n->setTexture(tex);
                 n->setSourceRect(QRectF(0, 0, 1, 1));
                 n->setRect(QRectF(pos.x() + b.left(), pos.y() + z.y(), b.width(), z.height()).toAlignedRect());
+                knoten->appendChildNode(n);
+            }
+        }
+    }
+    //  Die Markierung immer selbst, ueber den Toenungen und unter dem Text: Qt 6.12 liest den Zaehler von addTextLayout
+    //  als Ende und zeichnete ab Zeilenmitte nichts oder zu kurz; unter der Toenung von Inline-Code verschwand sie.
+    //  Je Glyphenlauf eine Flaeche, damit gemischte Laufrichtungen stimmen.
+    if (bis > von) {
+        for (int i = erste; i < ende; ++i) {
+            const QTextLine z = tl->lineAt(i);
+            const int a = qMax(von, z.textStart());
+            const int e = qMin(bis, z.textStart() + z.textLength());
+            if (e <= a) continue;
+            for (const QGlyphRun& lauf : z.glyphRuns(a, e - a)) {
+                const QList<QPointF> lage = lauf.positions();
+                const QList<QPointF> vor = lauf.rawFont().advancesForGlyphIndexes(lauf.glyphIndexes());
+                if (lage.isEmpty() || vor.size() != lage.size()) continue;
+                qreal links = lage[0].x(), rechts = lage[0].x() + vor[0].x();
+                for (qsizetype g = 1; g < lage.size(); ++g) {
+                    links = qMin(links, lage[g].x());
+                    rechts = qMax(rechts, lage[g].x() + vor[g].x());
+                }
+                //  Kanten auf Geraetepixel: zwei Laeufe teilen sich dann eine Kante, statt an einer halben Spalte beide
+                //  durchscheinend zu mischen (dunkle Naht vor und nach Inline-Code).
+                const qreal dpr = win->effectiveDevicePixelRatio();
+                const auto raster = [dpr](qreal v) { return std::round(v * dpr) / dpr; };
+                const qreal l = raster(pos.x() + links), r = raster(pos.x() + rechts);
+                const qreal o = raster(pos.y() + z.y()), u = raster(pos.y() + z.y() + z.height());
+                QSGRectangleNode* n = win->createRectangleNode();
+                n->setRect(QRectF(l, o, r - l, u - o));
+                n->setColor(selFarbe);
                 knoten->appendChildNode(n);
             }
         }
@@ -1678,6 +1867,7 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         if (w->revision != m_revision) {
             qDeleteAll(w->bilder);
             w->bilder.clear();
+            w->diagramme = {};
         }
         for (auto it = w->teile.begin(); it != w->teile.end(); ++it) w->weg(it);
         w->teile.clear();
@@ -1695,6 +1885,7 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         n->setColor(farbe);
         w->flaechen->appendChildNode(n);
     }
+    w->diagramme.sichten = &m_view->diagrammSichten();
     const qreal bereich = m_bis - m_von;
     //  Erst die sichtbare Hoehe, dann der Vorlauf nach Abstand, je Bild nur ein paar ms: drei Hoehen auf einmal
     //  formten nach Sprung oder Wechsel ueber 100 ms in einem Bild.
@@ -1764,7 +1955,7 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         }
         da.insert(s.nummer);
         if (gebaut) w->weg(it);
-        QSGTransformNode* k = teil(window(), w->bilder, *doc, s.block, tl, s.pos, von, bis, erste, anzahl, m_selFarbe,
+        QSGTransformNode* k = teil(window(), w->bilder, w->diagramme, *doc, s.block, tl, s.pos, von, bis, erste, anzahl, m_selFarbe,
                                    m_renderType);
         w->text->appendChildNode(k);
         if (zeilen.isEmpty()) zeilen = zeilenLage(*tl, erste, anzahl);
@@ -1781,6 +1972,14 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     m_neu = std::move(spaeter);
     //  Aus dem Renderfaden nur ueber die Schlange: update() gehoert dem GUI-Faden.
     if (offen) QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
+    if (!w->diagramme.spaeter.isEmpty()) {
+        QMetaObject::invokeMethod(this, [this, bloecke = std::exchange(w->diagramme.spaeter, {})] {
+            QTimer::singleShot(150, this, [this, bloecke] {
+                m_neu.append(bloecke);
+                update();
+            });
+        }, Qt::QueuedConnection);
+    }
     return w;
 }
 

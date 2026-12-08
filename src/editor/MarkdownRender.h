@@ -1,8 +1,10 @@
 #pragma once
 #include "editor/MarkdownParser.h"
+#include "editor/MermaidDiagramm.h"
 #include "editor/SyntaxPalette.h"
 
 #include <QFont>
+#include <QHash>
 #include <QPainter>
 #include <QRectF>
 #include <QSet>
@@ -35,9 +37,10 @@ struct RenderStyle {
     //  Aus: die Ansicht zeichnet Text und Tabellenlinien selbst, Farben stehen dann auch in den Zeilenformaten. Das PDF
     //  behaelt Qts Linien, weil Qt dort Tabellen umbricht und den Kopf wiederholt.
     bool qtTableLines = true;
-    //  Nur Software-Renderer: Qts deckende Toenungen zerstueckeln die Schadensregion, als `kHintergrund` malt die Ansicht.
+    //  Toenungen als `kHintergrund` unter der Markierung; Qts lagen darueber. Das PDF behaelt Qts.
     bool eigeneToenung = false;
     bool fullTables = false;    // volles Gitter mit Kopfflaeche; sonst schlank: nur waagrechte Linien, Kopf in Kapitaelchen
+    bool diagramsCurved = false;
 };
 
 inline constexpr int kAnchorProperty = QTextFormat::UserProperty + 1;   // Anker einer Ueberschrift am Block
@@ -65,12 +68,20 @@ struct QuoteBar {
     bool callout;
 };
 
-// Eintrag des Inhaltsverzeichnisses: Ebene 1-3 im Fluss, nicht in Listen oder Zitaten.
+// Eintrag des Inhaltsverzeichnisses: Ebene 1-6 im Fluss, nicht in Listen oder Zitaten.
 struct Ueberschrift {
     int level;
     int position;   // erstes Zeichen des Blocks
     QString text;
 };
+
+// Mermaid-Block als Bild-Platzhalter: Qt legt nur die Groesse aus, gemalt wird aus `diagramm`.
+struct DiagrammBild {
+    QTextBlock block;
+    mmd::Diagramm diagramm;
+    QFont schrift;
+};
+inline constexpr QLatin1StringView kDiagrammSchema("mg-mmd:");
 
 class RenderedDocument : public QTextDocument {
 public:
@@ -79,6 +90,9 @@ public:
     QList<CodeBox> codeBoxes;     // von oben nach unten
     QList<QTextTable*> tables;    // von oben nach unten, ohne die Karte der Kopfdaten
     QList<QuoteFrame> quotes;     // nach Anfang, aeussere vor inneren
+    QList<DiagrammBild> diagramme;
+    mmd::Farben diagrammFarben;
+    bool diagrammeGeschwungen = false;
     QColor tableLine;
     bool fullTables = false;
     QColor tableHead;             // schlank die Linie unter dem Kopf, voll die durchscheinende Kopfflaeche
@@ -113,12 +127,35 @@ QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qre
 // `tableHead`) schlank die Linie unter dem Kopf, voll die Kopfflaeche; ohne `kopf` faellt beides weg bzw. in `out`.
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf = nullptr);
 
+const DiagrammBild* diagrammZu(const RenderedDocument& doc, const QString& name);
+QRectF diagrammLage(const RenderedDocument& doc, const DiagrammBild& d);
+// Zoom relativ zum Grundmassstab, Mitte in Diagrammeinheiten (negativ: oben links); `stand` loest das Neumalen aus.
+struct DiagrammSicht {
+    qreal zoom = 1;
+    QPointF mitte{-1, -1};
+    int stand = 0;
+};
+inline constexpr int kDiagrammGrund = QTextFormat::UserProperty + 3;
+qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite);
+void maleDiagramm(QPainter& p, const RenderedDocument& doc, const DiagrammBild& d, const QRectF& ziel,
+                  const DiagrammSicht* sicht = nullptr, qreal grund = 1);
+// Zoom von "alles passt" bis "drei Knoten fuellen die Breite"; liefert den Massstab Diagramm -> Kasten.
+qreal diagrammBegrenzen(const DiagrammBild& d, QSizeF kasten, qreal grund, DiagrammSicht& s);
+bool diagrammUeberstehend(const DiagrammBild& d, QSizeF kasten, qreal grund, const DiagrammSicht& s);
+inline constexpr qreal kMaxDiagrammHoehe = 640;
+qreal diagrammHoehe(const DiagrammBild& d, qreal grund, qreal zoom);
+// Vor dem Auslegen (Qt kuerzte nur die Breite); die Ansicht (ohne `hoehe`) schrumpft nur bis `kMinDiagramm`.
+inline constexpr qreal kMinDiagramm = 0.75;
+void diagrammeEinpassen(RenderedDocument& doc, qreal breite, qreal hoehe = 0, const QHash<int, qreal>* zoom = nullptr,
+                        int nur = -1);
+
 RenderedDocument* buildDocument(const Document& doc, const RenderStyle& style,
                                 const std::atomic<bool>* abort = nullptr);
 
 // Was die TextEdit beim Einhaengen setzt: weicht die Option ab, wirft Qt das ganze Layout weg und legt im GUI-Faden neu aus.
 struct LayoutVorgabe {
     qreal width = 0;
+    QHash<int, qreal> diagrammZoom;
     QTextOption option;
     Qt::LayoutDirection ohneRichtung = Qt::LeftToRight;   // Eingaberichtung, gilt fuer Text ohne starkes Zeichen
 };

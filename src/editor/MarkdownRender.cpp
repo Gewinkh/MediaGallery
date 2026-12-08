@@ -111,6 +111,7 @@ private:
     void paragraph(const QString& text, const Ctx& c, QTextBlockFormat bf);
     void heading(const Block& b, const Ctx& c);
     void code(const Block& b, const Ctx& c);
+    void diagramm(mmd::Diagramm d, const Ctx& c);
     void quote(const Block& b, const Ctx& c);
     void calloutAnfang(const QString& typ, const QString& titel, const QString& rest, const Ctx& c);
     void list(const Block& b, const Ctx& c);
@@ -145,6 +146,10 @@ Builder::Builder(RenderedDocument* d, const Document& md, const RenderStyle& st,
     m_mark = p.colorFor(Tok::Number);
     m_mark.setAlphaF(0.3f);
     d->quoteLine = mix(p.text, p.background, 0.6);
+    //  Deckend: das Bild deckt seinen Grund, der Software-Renderer kopiert es dann ohne Mischen.
+    d->diagrammFarben = {m_text, mix(p.text, p.background, 0.5), m_codeBg, m_border, mix(p.background, p.text, 0.02),
+                         mix(p.text, p.background, 0.86), p.background, m_muted, m_link};
+    d->diagrammeGeschwungen = st.diagramsCurved;
     d->accent = m_codeFg;
     d->fullTables = st.fullTables;
     //  Die Flaeche liegt ueber dem Text und hat seine Farbe: Buchstaben bleiben, nur der Grund wird getoent.
@@ -302,6 +307,8 @@ void Builder::inlines(const QList<Run>& runs, const QTextCharFormat& base) {
         if (r.flags & Sub) f.setVerticalAlignment(QTextCharFormat::AlignSubScript);
         if (r.flags & Sup) f.setVerticalAlignment(QTextCharFormat::AlignSuperScript);
         if (r.flags & Mark) f.setBackground(m_mark);
+        if (r.flags & Balken) f.setBackground(m_link);
+        if (r.flags & BalkenRest) f.setBackground(m_border);
         if (!r.href.isEmpty()) {
             f.setAnchor(true);
             f.setAnchorHref(r.href);
@@ -396,7 +403,7 @@ void Builder::heading(const Block& b, const Ctx& c) {
     cf.setFont(f);
     if (!c.muted) cf.setForeground(lvl == 6 ? m_muted : m_heading);
     beginBlock(bf, cf);
-    if (lvl <= 3 && c.indent == 0 && c.quoteDepth == 0)
+    if (c.indent == 0 && c.quoteDepth == 0)
         m_doc->headings.append({lvl, m_cur.block().position(), plainText(runs).simplified()});
     inlines(runs, cf);
     sprungziel(m_cur.block(), slug);
@@ -436,6 +443,12 @@ void Builder::rule(const Ctx& c, qreal top, qreal bottom) {
 // zeichnen, das tut die Oberflaeche dahinter. Der Abstandshalter davor traegt den oberen Rand, sonst fiele er mit
 // dem unteren des Blocks davor zusammen.
 void Builder::code(const Block& b, const Ctx& c) {
+    if (b.info.section(QLatin1Char(' '), 0, 0, QString::SectionSkipEmpty).compare(u"mermaid", Qt::CaseInsensitive) == 0) {
+        if (auto d = mmd::zerlege(b.text)) {
+            diagramm(std::move(*d), c);
+            return;
+        }
+    }
     beforeFrame();
     //  Ganze Pixel: ein Bruchteil setzte den Text zwischen die Pixelzeilen und schob die Folge je Kasten um 0,5 px.
     const qreal pad = qRound(m_px * 0.75);
@@ -501,6 +514,33 @@ void Builder::code(const Block& b, const Ctx& c) {
     m_fresh = true;
     m_afterFrame = true;
     m_gap = m_px * 0.8;
+}
+
+void Builder::diagramm(mmd::Diagramm d, const Ctx& c) {
+    QFont schrift = m_st.body;
+    schrift.setPixelSize(qMax(8, qRound(m_px * 0.875)));
+    mmd::auslegen(d, schrift);
+    const QString name = kDiagrammSchema + QString::number(m_doc->diagramme.size());
+    //  Ein Pixel Platzhalter: Qt zeichnet Bilder im PDF selbst, dort soll es nichts zeigen; ohne Eintrag suchte Qt
+    //  eine Datei dieses Namens.
+    static const QImage leer = [] {
+        QImage i(1, 1, QImage::Format_ARGB32_Premultiplied);
+        i.fill(Qt::transparent);
+        return i;
+    }();
+    m_doc->addResource(QTextDocument::ImageResource, QUrl(name), leer);
+    QTextBlockFormat bf;
+    bf.setAlignment(Qt::AlignHCenter);
+    bf.setBottomMargin(m_px * 0.8);
+    bf.setIndent(c.indent);
+    beginBlock(bf, charFormat(c));
+    QTextImageFormat f;
+    f.setName(name);
+    f.setWidth(std::ceil(d.groesse.width()));
+    f.setHeight(std::ceil(d.groesse.height()));
+    f.setMaximumWidth(QTextLength(QTextLength::PercentageLength, 100));
+    m_cur.insertImage(f);
+    m_doc->diagramme.append({m_cur.block(), std::move(d), schrift});
 }
 
 // Das Zitat ist ein getoenter Kasten; den Balken am linken Rand zeichnet `MarkdownGrid` aus `quotes`, denn Qts Rahmen
@@ -803,6 +843,26 @@ void Builder::blocks(const QList<Block>& bl, const Ctx& c) {
         case Block::Rule:        rule(c, m_px * 0.6, m_px * 1.2); break;
         case Block::Details:     details(b, c); break;
         case Block::FrontMatter: frontMatter(b); break;
+        case Block::Term: {
+            //  Begriff fett mit Luft darueber, seine Definitionen eng und eingerueckt darunter.
+            QTextBlockFormat bf;
+            bf.setTopMargin(m_px * 0.5);
+            bf.setBottomMargin(m_px * 0.15);
+            bf.setIndent(c.indent);
+            QTextCharFormat cf = charFormat(c);
+            cf.setFontWeight(QFont::Bold);
+            beginBlock(bf, cf);
+            inlines(parseInlines(b.text, m_md.refs, m_md.footnotes), cf);
+            break;
+        }
+        case Block::Definition: {
+            QTextBlockFormat bf;
+            bf.setLeftMargin(m_px * 1.6);
+            Ctx eng = c;
+            eng.tight = true;
+            paragraph(b.text, eng, bf);
+            break;
+        }
         }
     }
 }
@@ -887,6 +947,88 @@ QString languageForFence(const QString& info) {
     return perEndung.kind != ScannerKind::PlainText ? QString(perEndung.id) : QString();
 }
 
+const DiagrammBild* diagrammZu(const RenderedDocument& doc, const QString& name) {
+    if (!name.startsWith(kDiagrammSchema)) return nullptr;
+    bool ok = false;
+    const int i = QStringView(name).mid(kDiagrammSchema.size()).toInt(&ok);
+    return ok && i >= 0 && i < doc.diagramme.size() ? &doc.diagramme[i] : nullptr;
+}
+
+// Wie Qts Bildzeichen: die Breite steht in der Zeile (bei schmalem Text verkleinert), die Hoehe folgt dem Verhaeltnis.
+QRectF diagrammLage(const RenderedDocument& doc, const DiagrammBild& d) {
+    const QTextLayout* tl = d.block.layout();
+    if (!tl || tl->lineCount() == 0 || d.diagramm.groesse.isEmpty()) return {};
+    const QTextLine z = tl->lineForTextPosition(0);
+    if (!z.isValid()) return {};
+    const qreal a = z.cursorToX(0), e = z.cursorToX(1);
+    const qreal w = std::abs(e - a);
+    const QTextImageFormat f = d.block.begin().fragment().charFormat().toImageFormat();
+    const qreal h = f.isValid() && f.width() > 0 ? f.height() * w / f.width()
+                                                  : std::ceil(d.diagramm.groesse.height()) * w
+                                                        / std::ceil(d.diagramm.groesse.width());
+    const QPointF pos = doc.documentLayout()->blockBoundingRect(d.block).topLeft();
+    return {pos.x() + std::min(a, e), pos.y() + z.y() + z.ascent() - h, w, h};
+}
+
+qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite) {
+    return f.width() > 0 ? f.property(kDiagrammGrund).toReal() * kastenBreite / f.width() : 0;
+}
+
+void maleDiagramm(QPainter& p, const RenderedDocument& doc, const DiagrammBild& d, const QRectF& ziel,
+                  const DiagrammSicht* sicht, qreal grund) {
+    p.save();
+    p.translate(ziel.topLeft());
+    if (sicht) {
+        DiagrammSicht s = *sicht;
+        const qreal m = diagrammBegrenzen(d, ziel.size(), grund, s);
+        p.translate(ziel.width() / 2, ziel.height() / 2);
+        p.scale(m, m);
+        p.translate(-s.mitte);
+    } else {
+        p.scale(ziel.width() / std::ceil(d.diagramm.groesse.width()),
+                ziel.height() / std::ceil(d.diagramm.groesse.height()));
+    }
+    mmd::male(p, d.diagramm, d.schrift, doc.diagrammFarben, doc.diagrammeGeschwungen);
+    p.restore();
+}
+
+qreal diagrammBegrenzen(const DiagrammBild& d, QSizeF kasten, qreal grund, DiagrammSicht& s) {
+    const qreal gw = std::ceil(d.diagramm.groesse.width()), gh = std::ceil(d.diagramm.groesse.height());
+    if (kasten.isEmpty() || gw <= 0 || gh <= 0 || grund <= 0) return 1;
+    const qreal ganz = std::min(kasten.width() / gw, kasten.height() / gh);
+    std::vector<qreal> breiten;
+    breiten.reserve(d.diagramm.knoten.size());
+    for (const mmd::Knoten& k : d.diagramm.knoten) breiten.push_back(k.rect.width());
+    qreal mittel = gw;
+    if (!breiten.empty()) {
+        std::nth_element(breiten.begin(), breiten.begin() + breiten.size() / 2, breiten.end());
+        mittel = breiten[breiten.size() / 2];
+    }
+    //  Ein Viertel Abstand je Knoten: drei Knoten samt Kanten fuellen dann die Breite.
+    const qreal nah = kasten.width() / (3 * 1.25 * std::max<qreal>(1, mittel));
+    const qreal lo = std::min(grund, ganz), hi = std::max({grund, nah, qreal(1)});
+    s.zoom = std::clamp(s.zoom, lo / grund, hi / grund);
+    const qreal m = grund * s.zoom;
+    const auto achse = [](qreal mitte, qreal sicht, qreal g) {
+        if (sicht >= g) return g / 2;
+        return std::clamp(mitte < 0 ? sicht / 2 : mitte, sicht / 2, g - sicht / 2);
+    };
+    s.mitte = {achse(s.mitte.x(), kasten.width() / m, gw), achse(s.mitte.y(), kasten.height() / m, gh)};
+    return m;
+}
+
+bool diagrammUeberstehend(const DiagrammBild& d, QSizeF kasten, qreal grund, const DiagrammSicht& s) {
+    DiagrammSicht k = s;
+    const qreal m = diagrammBegrenzen(d, kasten, grund, k);
+    return std::ceil(d.diagramm.groesse.width()) * m > kasten.width() + 0.5
+           || std::ceil(d.diagramm.groesse.height()) * m > kasten.height() + 0.5;
+}
+
+qreal diagrammHoehe(const DiagrammBild& d, qreal grund, qreal zoom) {
+    const qreal basis = std::max<qreal>(1, std::round(std::ceil(d.diagramm.groesse.height()) * grund));
+    return std::clamp(std::round(basis * zoom), basis, std::max(basis, kMaxDiagrammHoehe));
+}
+
 RenderedDocument* buildDocument(const Document& doc, const RenderStyle& style, const std::atomic<bool>* abort) {
     auto* d = new RenderedDocument;
     d->setUndoRedoEnabled(false);
@@ -913,8 +1055,34 @@ Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirectio
     return ohneRichtung;
 }
 
+void diagrammeEinpassen(RenderedDocument& doc, qreal breite, qreal hoehe, const QHash<int, qreal>* zoom, int nur) {
+    for (int i = nur < 0 ? 0 : nur; i < (nur < 0 ? doc.diagramme.size() : std::min<int>(nur + 1, doc.diagramme.size()));
+         ++i) {
+        const DiagrammBild& d = doc.diagramme[i];
+        const QTextBlockFormat bf = d.block.blockFormat();
+        const qreal frei = breite - bf.leftMargin() - bf.rightMargin() - bf.indent() * doc.indentWidth();
+        const qreal gw = std::ceil(d.diagramm.groesse.width()), gh = std::ceil(d.diagramm.groesse.height());
+        qreal w = std::max<qreal>(1, std::min(gw, std::floor(frei)));
+        if (hoehe > 0 && gh * w / gw > hoehe) w = std::max<qreal>(1, std::floor(gw * hoehe / gh));
+        //  Lange LR-Ketten schrumpften sonst zu unlesbaren Streifen; der Kasten zeigt dann einen Ausschnitt.
+        const qreal grund = hoehe > 0 ? w / gw : std::max(w / gw, kMinDiagramm);
+        //  Ganze Pixel: Bild und Zeile gleich hoch, die Ansicht kopiert es dann ohne Skalieren.
+        const qreal h = hoehe > 0 ? std::max<qreal>(1, std::round(gh * grund))
+                                  : diagrammHoehe(d, grund, zoom ? zoom->value(i, 1) : 1);
+        QTextCursor c(d.block);
+        c.setPosition(d.block.position() + 1, QTextCursor::KeepAnchor);
+        QTextImageFormat f = c.charFormat().toImageFormat();
+        if (!f.isValid() || (f.width() == w && f.height() == h && f.property(kDiagrammGrund).toReal() == grund)) continue;
+        f.setWidth(w);
+        f.setHeight(h);
+        f.setProperty(kDiagrammGrund, grund);
+        c.setCharFormat(f);
+    }
+}
+
 void layoutDocument(QTextDocument& doc, const LayoutVorgabe& vorgabe, const std::atomic<bool>* abort) {
     if (vorgabe.width <= 0) return;
+    if (auto* rd = dynamic_cast<RenderedDocument*>(&doc)) diagrammeEinpassen(*rd, vorgabe.width, 0, &vorgabe.diagrammZoom);
     QTextOption opt = vorgabe.option;
     opt.setTextDirection(inhaltsRichtung(doc, vorgabe.ohneRichtung));
     doc.setDefaultTextOption(opt);

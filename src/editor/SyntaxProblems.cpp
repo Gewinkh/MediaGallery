@@ -225,9 +225,11 @@ QList<Problem> scanProblems(const QTextDocument* doc, const LanguageDef& def,
         pruefeXml(doc->toPlainText(), raus);
     } else if (def.id == QLatin1StringView("ini")) {
         pruefeIni(zeilen, raus);
-    } else if (def.kind == ScannerKind::CLike || def.kind == ScannerKind::Script) {
+    } else if ((def.kind == ScannerKind::CLike || def.kind == ScannerKind::Script)
+               && def.id != QLatin1StringView("mermaid")) {
         //  Sonst die allgemeine Pruefung - aber nur dort, wo Klammern Struktur
-        //  tragen. In Klartext und Markdown ist eine Klammer ein Satzzeichen.
+        //  tragen. In Klartext und Markdown ist eine Klammer ein Satzzeichen,
+        //  in Mermaid eine Form (`A>Text]`, `}|--||{`) ohne Gegenstueck.
         pruefeKlammern(zeilen, def, raus);
         pruefeOffeneBloecke(zeilen, def, raus);
     }

@@ -9,6 +9,7 @@
 #include <QTextDocument>
 
 #include <cmath>
+#include <cstring>
 
 namespace mg::editor {
 
@@ -18,7 +19,7 @@ constexpr qreal kSpitze = 3.5;    // Laenge der beiden Spitzenstriche
 
 TextGutter::TextGutter(QQuickItem* parent) : QQuickPaintedItem(parent) {
     setAcceptedMouseButtons(Qt::NoButton);
-    setAntialiasing(true);
+    //  Glaettung erst in paint(): mit ihr fuellt Qts Malknoten den Grund vorher ueber den Kantenrasterer statt flach.
     grundUebernehmen();
 }
 
@@ -201,12 +202,12 @@ void TextGutter::zeichneAst(QPainter* p, const QTextLayout& tl,
     const QTextLine letzte = tl.lineAt(zeilen - 1);
     const qreal unten = blockOben + letzte.y() + letzte.height() / 2.0;
 
-    p->drawLine(QPointF(xStrich, oben), QPointF(xStrich, unten));
-
     //  Drei Striche mit runden Enden kosten je Fortsetzungszeile den Strichrechner (im Zug 9 % der Arbeit); ein je
     //  Bruchteil der Geraetelage einmal gemalter Stempel ist sechsmal billiger, Abweichung hoechstens 1/255.
     const QTransform t = p->transform();
     const bool stempeln = t.type() <= QTransform::TxScale && qFuzzyCompare(t.m11(), t.m22());
+    if (!stempeln || !strichStempeln(p, stift, t, QPointF(xStrich, oben), unten))
+        p->drawLine(QPointF(xStrich, oben), QPointF(xStrich, unten));
     if (stempeln) p->resetTransform();
     for (int i = 1; i < zeilen; ++i) {
         const QTextLine zeile = tl.lineAt(i);
@@ -223,6 +224,65 @@ void TextGutter::zeichneAst(QPainter* p, const QTextLayout& tl,
         p->drawImage(ganz.toPoint() + s.versatz, s.bild);
     }
     p->restore();
+}
+
+//  Senkrechter Strich aus Kopf, Rumpf und Fuss: zwischen den runden Enden ist jede Geraetezeile gleich, der Rumpf kommt
+//  aus einer einmal gemalten Spalte. Der Strichrechner je umbrochenem Block kostete im Zug 4 % der Arbeit.
+bool TextGutter::strichStempeln(QPainter* p, const QPen& stift, const QTransform& t, QPointF oben, qreal unten) {
+    const qreal skala = t.m11();
+    const QPointF a = t.map(oben);
+    const qreal bY = t.map(QPointF(oben.x(), unten)).y();
+    const qreal r = stift.widthF() * skala / 2;
+    const int rand = int(std::ceil(r)) + 2;
+    const int ax = int(std::floor(a.x())), ay = int(std::floor(a.y())), by = int(std::floor(bY));
+    const qreal fx = a.x() - ax, fyA = a.y() - ay, fyB = bY - by;
+    const int kopfH = rand + int(std::ceil(fyA + r)) + 1;
+    const int fussH = rand + int(std::ceil(fyB + r)) + 1;
+    const int rumpfVon = ay - rand + kopfH, fussVon = by - rand;
+    if (fussVon < rumpfVon) return false;
+
+    const QRgb farbe = stift.color().rgba();
+    const auto schluessel = [&](quint64 art, qreal fy) {
+        return qMakePair(art | quint64(qRound(fx * 4096)) << 2 | quint64(qRound(fy * 4096)) << 15
+                             | quint64(qRound(skala * 64) & 0xfff) << 28 | quint64(qRound(stift.widthF() * 64) & 0xfff) << 40,
+                         farbe);
+    };
+    if (m_striche.size() >= 64) m_striche.clear();
+    //  In Seitenmass gemalt wie Qts eigener Strich; von, bis und yNull in Geraetezeilen des Bilds.
+    const auto malen = [&](int hoehe, qreal yNull, qreal von, qreal bis) {
+        QImage bild(2 * rand + 1, hoehe, QImage::Format_ARGB32_Premultiplied);
+        bild.fill(Qt::transparent);
+        QPainter q(&bild);
+        q.setRenderHint(QPainter::Antialiasing);
+        q.translate(rand + fx, yNull);
+        q.scale(skala, skala);
+        q.setPen(stift);
+        q.drawLine(QPointF(0, von / skala), QPointF(0, bis / skala));
+        return bild;
+    };
+    const auto holen = [&](const QPair<quint64, QRgb>& k, auto&& neu) {
+        auto it = m_striche.constFind(k);
+        return it != m_striche.constEnd() ? *it : *m_striche.insert(k, neu());
+    };
+    const QImage kopf = holen(schluessel(0, fyA), [&] { return malen(kopfH, rand + fyA, 0, kopfH + 2 * rand); });
+    const QImage fuss = holen(schluessel(1, fyB), [&] { return malen(fussH, rand + fyB, -(fussH + 2 * rand), 0); });
+    const int hoehe = p->device()->height();
+    const int v0 = std::max(rumpfVon, 0), v1 = std::min(fussVon, hoehe);
+    p->resetTransform();
+    p->drawImage(QPoint(ax - rand, ay - rand), kopf);
+    if (v1 > v0) {
+        QImage rumpf = m_striche.value(schluessel(2, 0));
+        if (rumpf.height() < v1 - v0) {
+            const QImage zeile = malen(1, 0, -2 * rand, 2 * rand);
+            rumpf = QImage(zeile.width(), std::max(v1 - v0, hoehe), QImage::Format_ARGB32_Premultiplied);
+            for (int y = 0; y < rumpf.height(); ++y)
+                std::memcpy(rumpf.scanLine(y), zeile.constScanLine(0), size_t(zeile.bytesPerLine()));
+            m_striche.insert(schluessel(2, 0), rumpf);
+        }
+        p->drawImage(QPoint(ax - rand, v0), rumpf, QRect(0, 0, rumpf.width(), v1 - v0));
+    }
+    p->drawImage(QPoint(ax - rand, fussVon), fuss);
+    return true;
 }
 
 const TextGutter::Stempel& TextGutter::stempel(const QPen& stift, qreal laenge, qreal skala, QPointF bruch) {
@@ -264,6 +324,7 @@ void TextGutter::setProblemColor(const QColor& c) {
 }
 
 void TextGutter::paint(QPainter* p) {
+    p->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
     if (m_background.alpha() != 255) p->fillRect(QRectF(0, 0, width(), height()), m_background);
     if (m_borderColor.alpha() > 0)
         p->fillRect(QRectF(width() - 1, 0, 1, height()), m_borderColor);

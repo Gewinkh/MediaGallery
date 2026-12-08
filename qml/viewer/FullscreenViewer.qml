@@ -84,7 +84,7 @@ FocusScope {
         var dot = p.lastIndexOf(".")
         if (dot < 0) return false
         var ext = p.substring(dot + 1).toLowerCase()
-        return ext === "md" || ext === "markdown"
+        return ext === "md" || ext === "markdown" || ext === "mmd"
     }
     readonly property bool _hatRohtext: root._isDatev || root._isTable || root._isMarkdown
 

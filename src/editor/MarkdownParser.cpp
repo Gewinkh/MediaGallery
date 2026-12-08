@@ -2,6 +2,7 @@
 
 #include <QTextDocumentFragment>
 #include <array>
+#include <optional>
 
 using namespace Qt::StringLiterals;
 
@@ -339,6 +340,15 @@ bool linkRefDef(QStringView l, QString& label, LinkRef& ref) {
     }
     ref.url = url;
     ref.title = title;
+    return true;
+}
+
+// Definitionsliste (PHP Markdown Extra): `: Text` unter einer Begriffszeile.
+bool definitionLine(QStringView l, QStringView& rest) {
+    if (indentOf(l) > 3) return false;
+    const QStringView r = leftTrimmed(l);
+    if (r.size() < 2 || r[0] != u':' || !isSpace(r[1])) return false;
+    rest = r.mid(2).trimmed();
     return true;
 }
 
@@ -717,9 +727,34 @@ QList<Block> BlockParser::parse(const QStringList& lines, int depth, bool* blank
         QString fnText;
         if (footnoteDef(l, label, fnText)) {
             ++i;
-            while (i < n && !isBlank(lines[i]) && (indentOf(lines[i]) >= 4 || !startsBlock(lines, i)))
+            //  Eine folgende Definition beginnt eine eigene Fussnote, sonst verschluckte die erste sie als Text.
+            QString naechstes, naechsterText;
+            while (i < n && !isBlank(lines[i])
+                   && (indentOf(lines[i]) >= 4
+                       || (!startsBlock(lines, i) && !footnoteDef(lines[i], naechstes, naechsterText))))
                 fnText += QLatin1Char(' ') + lines[i++].trimmed();
             m_doc.footnotes << Footnote{label, fnText};
+            continue;
+        }
+
+        QStringView def;
+        if (i + 1 < n && definitionLine(lines[i + 1], def)) {
+            Block t;
+            t.kind = Block::Term;
+            t.text = l.trimmed().toString();
+            push(std::move(t));
+            ++i;
+            while (i < n && definitionLine(lines[i], def)) {
+                Block b;
+                b.kind = Block::Definition;
+                b.line = i;
+                b.text = def.toString();
+                ++i;
+                //  Folgezeilen gehoeren dazu, bis Leerzeile, neuer Block oder naechste Definition.
+                while (i < n && !isBlank(lines[i]) && !definitionLine(lines[i], def) && !startsBlock(lines, i))
+                    b.text += QLatin1Char('\n') + leftTrimmed(lines[i++]).toString();
+                push(std::move(b));
+            }
             continue;
         }
 
@@ -1164,6 +1199,38 @@ bool InlineParser::tryAngle(int& p) {
         p = gt + 1;
         return true;
     }
+    if (!schliesst && name == u"progress") {
+        //  Balken aus getoenten Ziffernleerzeichen: laeuft so wie Text durch Auswahl, Suche und PDF.
+        bool ok = false;
+        const double wert = attrValue(inhalt, u"value").toDouble(&ok);
+        if (!ok) return false;   // unbestimmter Fortschritt: der Ersatztext bleibt stehen
+        const double max = attrValue(inhalt, u"max").toDouble(&ok);
+        const double anteil = std::clamp(wert / (ok && max > 0 ? max : 1.0), 0.0, 1.0);
+        constexpr int kZellen = 24;
+        const int voll = int(std::lround(anteil * kZellen));
+        flush();
+        const auto lauf = [&](quint16 flag, int n) {
+            if (n <= 0) return;
+            Tok a;
+            a.k = Tok::Open;
+            a.flag = flag;
+            m_toks.append(std::move(a));
+            Tok t;
+            t.k = Tok::Text;
+            t.text = QString(n, QChar(0x2007));
+            m_toks.append(std::move(t));
+            Tok z;
+            z.k = Tok::Close;
+            z.flag = flag;
+            m_toks.append(std::move(z));
+        };
+        lauf(Balken, voll);
+        lauf(BalkenRest, kZellen - voll);
+        m_text += QStringLiteral(" %1%").arg(qRound(anteil * 100));
+        const int e = m_s.indexOf(u"</progress>", gt + 1, Qt::CaseInsensitive);
+        p = e >= 0 ? e + 11 : gt + 1;
+        return true;
+    }
     const quint16 fl = htmlFlag(name);
     if (!fl) return false;
     flush();
@@ -1542,6 +1609,112 @@ Document parse(QStringView source) {
     verschiebe(rumpf, vorspann);
     doc.blocks += rumpf;
     return doc;
+}
+
+namespace {
+
+bool istDiagrammKopf(QStringView zeile) {
+    static constexpr QStringView kArten[] = {
+        u"C4Component", u"C4Container", u"C4Context", u"C4Deployment", u"C4Dynamic", u"architecture-beta",
+        u"block-beta", u"classDiagram", u"classDiagram-v2", u"erDiagram", u"flowchart", u"flowchart-elk", u"gantt",
+        u"gitGraph", u"graph", u"journey", u"kanban", u"mindmap", u"packet-beta", u"pie", u"quadrantChart",
+        u"radar-beta", u"requirementDiagram", u"sankey-beta", u"sequenceDiagram", u"stateDiagram",
+        u"stateDiagram-v2", u"timeline", u"xychart-beta", u"zenuml"};
+    qsizetype n = 0;
+    while (n < zeile.size() && !zeile[n].isSpace() && zeile[n] != u';') ++n;
+    const QStringView wort = zeile.left(n);
+    for (QStringView a : kArten)
+        if (wort == a) return true;
+    return false;
+}
+
+bool istVorspannZeile(QStringView z) {
+    const qsizetype doppel = z.indexOf(u':');
+    if (doppel <= 0) return false;
+    for (QChar c : z.left(doppel))
+        if (!c.isLetterOrNumber() && c != u'_' && c != u'-') return false;
+    return true;
+}
+
+// Mermaid-Datei: Diagramme durch `---` getrennt, jedes darf einen eigenen Vorspann tragen. Jedes wird ein
+// `mermaid`-Block auf seiner Quellzeile, der Titel eine Ueberschrift - so laufen Zeichnen, Verzeichnis, Rohtext-Sprung
+// und PDF ueber den Markdown-Weg.
+std::optional<Document> mermaidDatei(QStringView source) {
+    QList<QStringView> z;
+    z.reserve(source.count(u'\n') + 1);
+    for (QStringView l : source.split(u'\n')) z << (l.endsWith(u'\r') ? l.chopped(1) : l);
+    if (!z.isEmpty() && z.first().startsWith(QChar(0xFEFF))) z.first() = z.first().mid(1);
+    const qsizetype n = z.size();
+    auto leer = [&](qsizetype i) { return z[i].trimmed().isEmpty(); };
+    auto trenner = [&](qsizetype i) { return z[i].trimmed() == u"---"; };
+
+    //  Erste Inhaltszeile nach Vorspann und `%%`: kein Diagrammkopf heisst MultiMarkdown mit derselben Endung.
+    qsizetype k = 0;
+    if (n > 0 && trenner(0)) {
+        for (k = 1; k < n && !trenner(k); ++k) {}
+        ++k;
+    }
+    while (k < n && (leer(k) || z[k].trimmed().startsWith(u"%%"))) ++k;
+    if (k >= n || !istDiagrammKopf(z[k].trimmed())) return std::nullopt;
+
+    Document doc;
+    qsizetype i = 0;
+    while (i < n) {
+        QString titel;
+        int titelZeile = -1;
+        if (trenner(i)) {
+            qsizetype j = i + 1;
+            while (j < n && leer(j)) ++j;
+            qsizetype zu = j;
+            while (j < n && zu < n && !trenner(zu)) ++zu;
+            if (j < n && zu < n && istVorspannZeile(z[j].trimmed())) {
+                QStringList vorspann;
+                for (qsizetype m = j; m < zu; ++m) vorspann << z[m].toString();
+                for (const auto& [schluessel, wert] : frontMatterPairs(vorspann))
+                    if (schluessel == u"title" && !wert.isEmpty()) {
+                        titel = wert;
+                        titelZeile = int(j);
+                    }
+                i = zu + 1;
+            } else {
+                i = j;
+            }
+        }
+        qsizetype ende = i;
+        while (ende < n && !trenner(ende)) ++ende;
+        qsizetype von = i, bis = ende;
+        while (von < bis && leer(von)) ++von;
+        while (bis > von && leer(bis - 1)) --bis;
+        if (!titel.isEmpty()) {
+            Block h;
+            h.kind = Block::Heading;
+            h.level = 1;
+            h.text = titel;
+            h.line = titelZeile;
+            doc.blocks << h;
+        }
+        if (bis > von) {
+            Block b;
+            b.kind = Block::Code;
+            b.info = QStringLiteral("mermaid");
+            QStringList rumpf;
+            rumpf.reserve(bis - von);
+            for (qsizetype m = von; m < bis; ++m) rumpf << z[m].toString();
+            b.text = rumpf.join(QLatin1Char('\n'));
+            b.line = int(von);
+            doc.blocks << b;
+        }
+        i = ende;
+    }
+    return doc;
+}
+
+}  // namespace
+
+Document parseDatei(QStringView pfad, QStringView source) {
+    if (pfad.endsWith(u".mmd", Qt::CaseInsensitive))
+        if (auto d = mermaidDatei(source)) return std::move(*d);
+    return parse(source);
 }
 
 }  // namespace mg::editor::md

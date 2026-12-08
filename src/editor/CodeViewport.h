@@ -92,6 +92,7 @@ private:
     std::atomic<qint64> m_lebend{0};
     std::atomic<int> m_rohe{0};
     std::atomic<int> m_maskenGlyphen{0};
+    std::atomic<double> m_gezeichnetBreite{0}; // Umbruchbreite des letzten Bilds, fuer den Pruefstand
     bool m_masken = true;               // im Zug eigene Glyphenmasken statt drawGlyphRun (MG_EDITOR_MASKEN=0: Qt)
 
     void pruefeAktiv();

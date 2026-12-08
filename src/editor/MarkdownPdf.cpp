@@ -152,6 +152,7 @@ int writePdf(const Document& doc, RenderStyle style, const PdfOptions& opt, cons
         cf.setForeground(Qt::transparent);
         QTextCursor(b).setBlockCharFormat(cf);
     }
+    diagrammeEinpassen(*td, breite, hoehe * 0.9);
     td->documentLayout()->setPaintDevice(&writer);
     //  Qt umbricht selbst und schiebt Zeilen, Tabellenzeilen und Bilder, die nicht mehr passen, auf die naechste Seite.
     td->setPageSize(QSizeF(breite, hoehe));
@@ -190,6 +191,11 @@ int writePdf(const Document& doc, RenderStyle style, const PdfOptions& opt, cons
             if (!tl || tl->lineCount() == 0) continue;
             const QRectF r = kaestchenLage(a.block, tl, td->documentLayout()->blockBoundingRect(a.block).topLeft());
             if (r.intersects(band)) maleKaestchen(p, r, a.erledigt, a.rand, td->accent, td->background);
+        }
+        //  Als Vektor: Qt zeichnet an der Stelle nur den leeren Platzhalter.
+        for (const DiagrammBild& d : std::as_const(td->diagramme)) {
+            const QRectF r = diagrammLage(*td, d);
+            if (r.intersects(band)) maleDiagramm(p, *td, d, r);
         }
         p.restore();
 

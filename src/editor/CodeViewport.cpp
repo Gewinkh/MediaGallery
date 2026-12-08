@@ -646,7 +646,8 @@ QVariantMap CodeViewport::stats() const {
             {QStringLiteral("built"), m_gebaut.load()},
             {QStringLiteral("liveBytes"), m_lebend.load()},
             {QStringLiteral("rawLive"), m_rohe.load()},
-            {QStringLiteral("maskGlyphs"), m_maskenGlyphen.load()}};
+            {QStringLiteral("maskGlyphs"), m_maskenGlyphen.load()},
+            {QStringLiteral("drawnWidth"), m_gezeichnetBreite.load()}};
 }
 
 QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
@@ -691,10 +692,11 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     const qreal bereich = m_bis - m_von;
     for (; b.isValid(); b = b.next()) {
         if (!b.isVisible()) continue;
-        QTextLayout* tl = b.layout();
-        if (!tl || tl->lineCount() == 0) continue;
+        //  Erst die Lage: unter der Sicht sind die Bloecke noch nicht ausgelegt, sonst liefe die Schleife bis zum Ende.
         const QRectF r = lay->blockBoundingRect(b);
         if (r.top() + pad.y() > m_bis) break;
+        QTextLayout* tl = b.layout();
+        if (!tl || tl->lineCount() == 0) continue;
         if (r.bottom() + pad.y() < m_von) continue;
         const QPointF lp = tl->position();
         //  Ein riesiger umbrochener Absatz rastert nur seine Zeilen im Bereich, im Zug jeder Block (das Bild lebt nur ein
@@ -809,6 +811,7 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     m_lebend = lebend;
     m_rohe = rohe;
     m_maskenGlyphen = w->masken.glyphen;
+    m_gezeichnetBreite = doc->textWidth();
 
     //  Durchsichtig und zuoberst: ist er neu, vereint der Software-Renderer den Schaden aller Stuecke darunter zu einem
     //  Rechteck statt zwei je bewegtem Stueck. Nur wenn viele wandern (Zug, Rollen); Tippen und Blinken bleiben klein.

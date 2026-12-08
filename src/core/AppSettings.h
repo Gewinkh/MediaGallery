@@ -130,6 +130,8 @@ public:
 
     bool markdownTablesFull() const;  // gerendertes Markdown: volles Gitter statt schlanker Zeilenlinien
     void setMarkdownTablesFull(bool v);
+    bool markdownDiagramsCurved() const;  // Diagramm-Kanten geschwungen statt rechtwinklig
+    void setMarkdownDiagramsCurved(bool v);
 
     bool optionsVisible() const override;
     void setOptionsVisible(bool v) override;
@@ -234,6 +236,7 @@ signals:
     void tileSizeChanged();
     void tileArrangementChanged();
     void markdownTablesChanged();
+    void markdownDiagramsChanged();
     void autoSaveSettingsChanged();
 
 private:

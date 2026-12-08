@@ -430,6 +430,16 @@ step, and the renderer then handles each coloured word on its own. A full-screen
 editor scrolls at about 23 frames per second with the software renderer and 37
 with OpenGL, whatever the file size.
 
+**Dragging the divider past large raw text can skip a frame now and then.**
+Why: with a large file open as raw text in each half, the software renderer
+needs 14-18 ms per step to re-wrap and draw the visible lines on a 1920-pixel
+screen, close to a whole frame at 60 Hz. Up to 6 of 40 steps get no picture of
+their own; the very first movement of a drag also prepares the letter shapes
+once (about 20 ms). The picture always shows the newest wrap, and no pause
+follows the drag `[TXT-107]`.
+Not tried yet: the Vulkan backend, the laptop panel at 125 % scale, a drag with
+the real mouse (the measurement moves the divider itself), Windows and macOS.
+
 **Structural checking stops at 4 MB.**
 Why: the pass runs in the window's own thread, and checking a very large file on
 every pause in typing would stutter. Above that size nothing is underlined.
@@ -574,9 +584,26 @@ Why: the text view the app uses cannot draw a single edge of a box, and a box
 with a border makes it crash. For the same reason table headers are bold but
 not shaded, and rows have no alternating colour.
 
-**Formulas and diagrams are not drawn.**
-Why: `$…$` maths and Mermaid diagrams need their own renderers. Formulas stay
-as written, diagrams appear as a code block.
+**Formulas are not drawn, and of Mermaid only flowcharts.** A `<progress>` bar is a tinted strip at text height, not a rounded control.
+Why: `$…$` maths and each Mermaid diagram type need their own renderer; so far
+only flowcharts (`flowchart` / `graph`) have one. Formulas stay as written,
+other diagrams (sequence, class, state, Gantt, pie, …) and flowcharts with a
+mistake appear as a code block. Styling lines (`classDef`, `style`, `class`,
+`linkStyle`) and clickable nodes are ignored; a subgraph's own `direction` is
+ignored too. A flowchart with more than 2,000 boxes or 4,000 arrows stays a
+code block.
+
+**A wide Mermaid diagram shows only a part, and its first appearance takes a moment.**
+Why: a diagram wider than the text shrinks to at most three quarters of its size
+so its labels stay readable; the rest is reached by dragging it or by zooming out
+with `Ctrl+wheel`. Zooming in grows the diagram's frame up to 640 pixels high and
+moves the text below it; the zoom is forgotten when another file opens. The picture
+is drawn when it first scrolls into view (about 10 ms once) and kept, about
+4 MB for a full-width diagram, until the file is closed `[TXT-108]`; each zoom or
+drag step draws it again `[TXT-109]`. While the
+divider is dragged, the diagram keeps its old picture, stretched, and is redrawn
+sharp a moment after the drag stops. In a PDF a diagram taller than a page is
+shrunk to fit one page and starts on a new page.
 
 **A selection that crosses a quote, a folded hint or a table takes all of it.**
 Code blocks are not affected. Starting inside a quote and dragging out of it selects the whole quote, because the text engine treats these boxes as one unit.

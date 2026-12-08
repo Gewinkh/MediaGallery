@@ -218,6 +218,15 @@ static const QLatin1StringView k_kw_swift[] = {
 static const QLatin1StringView k_kw_yaml[] = {
     "false"_L1, "no"_L1, "null"_L1, "off"_L1, "on"_L1, "true"_L1, "yes"_L1
 };
+static const QLatin1StringView k_kw_mermaid[] = {
+    "accDescr"_L1, "accTitle"_L1, "activate"_L1, "actor"_L1, "alt"_L1, "and"_L1, "autonumber"_L1, "axisFormat"_L1,
+    "break"_L1, "class"_L1, "classDef"_L1, "classDiagram"_L1, "click"_L1, "critical"_L1, "dateFormat"_L1,
+    "deactivate"_L1, "direction"_L1, "else"_L1, "end"_L1, "erDiagram"_L1, "flowchart"_L1, "gantt"_L1, "gitGraph"_L1,
+    "graph"_L1, "journey"_L1, "left"_L1, "linkStyle"_L1, "loop"_L1, "mindmap"_L1, "note"_L1, "of"_L1, "opt"_L1,
+    "over"_L1, "par"_L1, "participant"_L1, "pie"_L1, "rect"_L1, "right"_L1, "section"_L1, "sequenceDiagram"_L1,
+    "state"_L1, "stateDiagram"_L1, "style"_L1, "subgraph"_L1, "timeline"_L1, "title"_L1
+};
+static const QLatin1StringView k_ty_mermaid[] = { "BT"_L1, "LR"_L1, "RL"_L1, "TB"_L1, "TD"_L1 };
 
 static const QLatin1StringView k_ty_cpp[] = {
     "QByteArray"_L1, "QColor"_L1, "QDir"_L1, "QFile"_L1, "QHash"_L1, "QImage"_L1, "QList"_L1,
@@ -418,6 +427,9 @@ constexpr QLatin1StringView k_fo_cmake[] = { "foreach"_L1, "function"_L1, "if"_L
                                              "macro"_L1, "while"_L1 };
 constexpr QLatin1StringView k_fc_cmake[] = { "endforeach"_L1, "endfunction"_L1,
                                              "endif"_L1, "endmacro"_L1, "endwhile"_L1 };
+constexpr QLatin1StringView k_fo_mermaid[] = { "alt"_L1, "critical"_L1, "loop"_L1, "opt"_L1,
+                                               "par"_L1, "rect"_L1, "subgraph"_L1 };
+constexpr QLatin1StringView k_fc_mermaid[] = { "end"_L1 };
 
 const LanguageDef s_plain {
     .id = "text"_L1, .label = "Text"_L1, .kind = ScannerKind::PlainText
@@ -539,6 +551,10 @@ const LanguageDef s_langs[] = {
 
     { .id = "supp"_L1, .label = "Suppressions"_L1, .kind = ScannerKind::Script,
       .lineComment = "#"_L1 , .fold = FoldKind::Braces },
+
+    { .id = "mermaid"_L1, .label = "Mermaid"_L1, .kind = ScannerKind::Script,
+      .keywords = wl(k_kw_mermaid), .types = wl(k_ty_mermaid), .lineComment = "%%"_L1,
+      .fold = FoldKind::Keywords, .foldOpen = wl(k_fo_mermaid), .foldClose = wl(k_fc_mermaid) },
 };
 
 #if defined(__GNUC__)
@@ -566,6 +582,7 @@ const ExtEntry s_byExtension[] = {
     { "hxx"_L1, "cpp"_L1 },
     { "py"_L1, "python"_L1 },
     { "md"_L1, "markdown"_L1 },   { "markdown"_L1, "markdown"_L1 },
+    { "mmd"_L1, "mermaid"_L1 },
     { "java"_L1, "java"_L1 },
     { "js"_L1, "js"_L1 },      { "jsx"_L1, "js"_L1 },    { "ts"_L1, "js"_L1 },
     { "tsx"_L1, "js"_L1 },

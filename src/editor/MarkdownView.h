@@ -120,6 +120,10 @@ public:
     const QList<md::QuoteBar>& quoteBars() const { return m_balken; }
     const md::RenderedDocument* shownDocument() const;
     QColor tableLineColor() const;
+    //  Zoom und Ausschnitt je Diagrammnummer; bleibt ueber Neuaufbauten derselben Datei, der Arbeitsfaden legt danach aus.
+    QHash<int, md::DiagrammSicht>& diagrammSichten() { return m_diagrammSichten; }
+    //  Die Kastenhoehe von Diagramm `i` folgt seinem Zoom; legt das gezeigte Dokument ab dort neu aus.
+    void diagrammHoeheAnwenden(int i);
 
     Q_INVOKABLE void setViewport(qreal top, qreal height) { m_boxes.setViewport(top, height); }
     Q_INVOKABLE void reload();
@@ -145,7 +149,7 @@ public:
     static bool taskDone(const QTextBlock& b) {
         return (b.blockFormat().marker() == QTextBlockFormat::MarkerType::Checked) != (b.userState() == 1);
     }
-    //  Nur fuer Tests: 0/1 erzwingt Qts bzw. die eigene Toenung (`RenderStyle::eigeneToenung`), -1 = nach Backend.
+    //  Nur fuer Tests: 0/1 erzwingt Qts bzw. die eigene Toenung, -1 = Text immer eigen, Tabellenflaechen nach Backend.
     static inline int s_toenungTest = -1;
     //  Toenungen und deckende Gitterflaechen selbst als Bild mit Alphakanal zeichnen: nur auf dem Software-Backend.
     static bool eigeneToenung();
@@ -189,6 +193,7 @@ signals:
 
 private:
     QString m_source;
+    QHash<int, md::DiagrammSicht> m_diagrammSichten;
     QPointer<QQuickTextDocument> m_quickDoc;
     //  Das zuletzt uebergebene Dokument. Kind der TextEdit, damit es nie vor ihr stirbt.
     QPointer<md::RenderedDocument> m_ownDoc;
@@ -324,6 +329,11 @@ public:
     Q_INVOKABLE qreal vorschauBreite() const { return m_gezeichnetDw; }
     //  Liegt ein Aufgaben-Kaestchen unter `p` (Ansichtslage)? Fuer den Zeiger.
     Q_INVOKABLE bool taskBoxAt(QPointF p) const { return kaestchenBei(p).isValid(); }
+    //  Diagramm unter `p`: `stufen` Rastungen zoomen um den Punkt, sonst verschiebt (dx, dy) den Ausschnitt. false,
+    //  wenn dort keines liegt oder es sich nicht verschieben laesst: dann rollt die Seite.
+    Q_INVOKABLE bool diagrammRad(QPointF p, qreal stufen, qreal dx, qreal dy);
+    //  Laesst sich das Diagramm unter `p` ziehen? Fuer den Zeiger.
+    Q_INVOKABLE bool diagrammZiehbar(QPointF p) const;
 
 signals:
     void viewChanged();
@@ -336,6 +346,8 @@ signals:
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
     bool childMouseEventFilter(QQuickItem* item, QEvent* e) override;
+    void mouseMoveEvent(QMouseEvent* e) override;
+    void mouseReleaseEvent(QMouseEvent* e) override;
     void geometryChange(const QRectF& neu, const QRectF& alt) override;
     void updatePolish() override;
 
@@ -411,7 +423,16 @@ private:
     QElapsedTimer m_doppel;
     QList<int> m_neu;             // Bloecke, deren gebauter Teil nicht mehr taugt; leer bis zum ersten Haken
 
+    int m_ziehDiagramm = -1;
+    QRectF m_ziehKasten;
+    QTextImageFormat m_ziehFormat;
+    QPointF m_ziehPunkt;
+
     QTextBlock kaestchenBei(QPointF p) const;
+    //  Kasten in Ansichtslage und Platzhalter des Diagramms unter `p`; -1 ohne.
+    int diagrammBei(QPointF p, QRectF* kasten = nullptr, QTextImageFormat* f = nullptr) const;
+    bool diagrammZiehen(QPointF p);
+    bool diagrammSchieben(int i, const QRectF& kasten, const QTextImageFormat& f, QPointF p, qreal stufen, QPointF weg);
 
     int naechsteStelle(QPointF p) const;
     void follow(bool erzwungen);

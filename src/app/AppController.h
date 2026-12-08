@@ -93,6 +93,7 @@ class AppController : public QObject {
     Q_PROPERTY(int tileArrangement  READ tileArrangement  NOTIFY tileArrangementChanged)
     Q_PROPERTY(int manualAreaWidth  READ manualAreaWidth  NOTIFY tileArrangementChanged)
     Q_PROPERTY(bool markdownTablesFull READ markdownTablesFull NOTIFY markdownTablesChanged)
+    Q_PROPERTY(bool markdownDiagramsCurved READ markdownDiagramsCurved NOTIFY markdownDiagramsChanged)
     // Dynamische Obergrenze der Kachelgröße = die tatsächlich darstellbare Galeriefläche; von der Shell über
     // `setTileSizeLimit` gemeldet, `setTileSize`/`zoomIn` klemmen dagegen.
     Q_PROPERTY(int maxTileWidth     READ maxTileWidth     NOTIFY tileSizeLimitChanged)
@@ -254,6 +255,8 @@ public:
     Q_INVOKABLE void setTileArrangement(int arrangement);
     bool markdownTablesFull() const;
     Q_INVOKABLE void setMarkdownTablesFull(bool full);
+    bool markdownDiagramsCurved() const;
+    Q_INVOKABLE void setMarkdownDiagramsCurved(bool curved);
     Q_INVOKABLE void setManualAreaWidth(int w);
     int  maxTileWidth()  const { return m_maxTileW; }
     int  maxTileHeight() const { return m_maxTileH; }
@@ -433,6 +436,7 @@ signals:
     void tileSizeLimitChanged();
     void tileArrangementChanged();
     void markdownTablesChanged();
+    void markdownDiagramsChanged();
     void tagsChanged();
     void categoriesChanged();
 

@@ -557,6 +557,41 @@ Item {
             }
 
             SettingsGroup {
+                key: "view.markdown-diagrams"
+                title: App.uiText(App.language, "SettingsViewMdDiagrams")
+                Layout.fillWidth: true
+
+                Text {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: App.uiText(App.language, "SettingsViewMdDiagramsHint")
+                    color: App.themeTextMuted
+                    font.pixelSize: 11
+                }
+
+                ButtonGroup { id: mdDiagramsGroup }
+
+                Repeater {
+                    model: [
+                        { label: App.uiText(App.language, "MdDiagramsClean"), curved: false },
+                        { label: App.uiText(App.language, "MdDiagramsNatural"), curved: true }
+                    ]
+                    delegate: RadioButton {
+                        required property var modelData
+                        text: modelData.label
+                        checked: App.markdownDiagramsCurved === modelData.curved
+                        ButtonGroup.group: mdDiagramsGroup
+                        onToggled: if (checked) App.setMarkdownDiagramsCurved(modelData.curved)
+                        contentItem: Text {
+                            text: parent.text; color: App.themeTextPrimary
+                            leftPadding: parent.indicator.width + 6
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup {
                 key: "view.extract-style"
                 title: App.uiText(App.language, "SettingsViewExtractStyle")
                 Layout.fillWidth: true

@@ -292,7 +292,8 @@ Item {
 
                 HoverHandler {
                     cursorShape: doc.hoveredLink.length > 0 || sicht.taskBoxAt(point.position)
-                                 ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                 ? Qt.PointingHandCursor
+                                 : sicht.diagrammZiehbar(point.position) ? Qt.OpenHandCursor : Qt.IBeamCursor
                 }
 
                 // Pfeile links/rechts bleiben beim Viewer (Dateiwechsel); alles Senkrechte rollt die Ansicht.
@@ -379,6 +380,24 @@ Item {
     }
 
     SmoothWheelArea { flickable: flick }
+
+    //  Ueber der Radflaeche: Strg+Rad zoomt ein Diagramm, Umschalt- oder Querrad verschiebt es; sonst rollt die Seite.
+    MouseArea {
+        parent: flick
+        anchors.fill: parent
+        z: 3
+        acceptedButtons: Qt.NoButton
+        onWheel: function (w) {
+            const p = mapToItem(sicht, w.x, w.y)
+            const quer = w.angleDelta.x !== 0 ? w.angleDelta.x : w.angleDelta.y
+            if (w.modifiers & Qt.ControlModifier)
+                w.accepted = sicht.diagrammRad(p, w.angleDelta.y / 120, 0, 0)
+            else if ((w.modifiers & Qt.ShiftModifier) || Math.abs(w.angleDelta.x) > Math.abs(w.angleDelta.y))
+                w.accepted = sicht.diagrammRad(p, 0, w.pixelDelta.x !== 0 ? -w.pixelDelta.x : -quer / 120 * 80, 0)
+            else
+                w.accepted = false
+        }
+    }
 
     //  Ein Item fuer die ganze Spalte; ueber der Radflaeche, damit es selbst rollt, solange es laenger als sichtbar ist.
     MarkdownToc {
