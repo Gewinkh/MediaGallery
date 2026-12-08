@@ -1,5 +1,6 @@
 #include "html/HtmlPdf.h"
 
+#include "core/FromChars.h"
 #include "core/PdfGlyphRuns.h"
 #include "core/PdfVorschau.h"
 #include "html/HtmlPaint.h"
@@ -34,7 +35,7 @@ constexpr qreal kFussPt = 8.0;
 bool inMm(std::string_view t, double bezug, double& aus) {
     t = ohneRand(t);
     double zahl = 0;
-    const auto [ende, fehler] = std::from_chars(t.data(), t.data() + t.size(), zahl);
+    const auto [ende, fehler] = mg::fromChars(t.data(), t.data() + t.size(), zahl);
     if (fehler != std::errc() || !std::isfinite(zahl)) return false;
     std::string einheit(ende, t.data() + t.size());
     for (char& c : einheit) c = char(std::tolower(uint8_t(c)));

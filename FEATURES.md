@@ -353,7 +353,9 @@ pages change the PDF directly. `Ctrl+Z` undoes them while the file is open.
 - **Linux desktop integration** (after `sudo cmake --install build`): MediaGallery appears in the application menu with its own icon - a large G with a small M - and under *Open with* for every file type it opens and for folders
   - Opening a file shows its folder in the gallery with the file in fullscreen; opening a folder shows that folder
   - Also works from the command line: `MediaGallery <file or folder>`
-- **macOS app icon**: the same drawn logo appears in the Dock, in Finder and on the window
+- **macOS desktop integration** (after `cmake --install build`, which copies the app to `/Applications`): the same drawn logo in the Dock, in Finder and on the window, and MediaGallery under *Open With* for images, audio, video, PDF, Word and text files and for folders
+  - Opening a file or dropping it on the Dock icon shows its folder in the gallery with the file in fullscreen; a folder shows that folder - also when the app is already running, then in the active half
+  - Other apps stay the default for the file types they already open; MediaGallery becomes the default only where no other app opens a type (for example `.mkv`)
 - Bars that do not fit a narrow window **scroll sideways** with the mouse wheel
 - **Settings groups fold away**, and stay folded after a restart
 - **Menus and popups in one style**: rounded panels with a soft shadow, keyboard shortcuts right-aligned, drawn checkboxes and arrows; the filter popup lists its options as plain choice rows under small headings. The shadow is drawn once in advance, so opening a menu costs well under 2 ms extra in software mode

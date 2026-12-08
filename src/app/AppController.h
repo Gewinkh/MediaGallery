@@ -189,6 +189,9 @@ public:
     //  zuletzt geoeffneten), eine Datei geht danach ins Vollbild.
     Q_INVOKABLE bool openStartTarget();
     void setStartTarget(const QString& folder, const QString& file) { m_startFolder = folder; m_startFile = file; }
+    //  macOS-"Oeffnen mit" (Datei oder Ordner): vor dem Start wird es das Startziel, danach oeffnet es die
+    //  fokussierte Haelfte wie ein Startziel.
+    void openExternal(const QString& path);
     Q_INVOKABLE void addBookmark(const QString& name, const QString& path,
                                  const QString& group = QString());
     Q_INVOKABLE void updateBookmark(int index, const QString& name, const QString& path,
@@ -481,6 +484,7 @@ private:
     QSet<QString>    m_bmFehlt;
     QString          m_startFolder;
     QString          m_startFile;
+    bool             m_startGelesen = false;   // die Oberflaeche hat ihr Startziel abgeholt
     //  Lesezeichen und Bindungen eines in den Papierkorb gelegten Ordners, bis er zurueckkommt (nur diese Sitzung).
     struct BmPapierkorb { QStringList eintraege; QStringList bindungen; };
     QHash<QString, BmPapierkorb> m_bmPapierkorb;

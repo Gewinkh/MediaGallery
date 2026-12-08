@@ -1,5 +1,7 @@
 #include "html/HtmlStyle.h"
 
+#include "core/FromChars.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -86,7 +88,7 @@ bool leseZahl(std::string_view t, double& v, std::string_view& rest) {
     if (i >= t.size()) return false;
     const size_t z = t[i] == '-' ? i + 1 : i;
     if (z >= t.size() || !(ziffer(t[z]) || (t[z] == '.' && z + 1 < t.size() && ziffer(t[z + 1])))) return false;
-    const auto [p, fehler] = std::from_chars(t.data() + i, t.data() + t.size(), v);
+    const auto [p, fehler] = mg::fromChars(t.data() + i, t.data() + t.size(), v);
     if (fehler != std::errc() || !std::isfinite(v)) return false;
     rest = t.substr(size_t(p - t.data()));
     return true;
@@ -868,7 +870,7 @@ bool setze(uint16_t e, std::string_view wert, Stil& s, const Umfeld& u, RohPool*
     }
     case EStrokeWidth: {
         double zahl = 0;
-        const auto [ende, fehler] = std::from_chars(t.data(), t.data() + t.size(), zahl);
+        const auto [ende, fehler] = mg::fromChars(t.data(), t.data() + t.size(), zahl);
         if (!(fehler == std::errc() && ende == t.data() + t.size() && zahl >= 0) && !laenge(t, b, LProzent, l)) return false;
         s.svgStrichBreite = pool ? pool->ablegen(t) : 1;
         return true;

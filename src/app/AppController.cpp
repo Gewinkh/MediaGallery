@@ -1,6 +1,7 @@
 #include "app/AppController.h"
 #include "app/PaneController.h"
 #include "app/PaneListModel.h"
+#include "app/StartTarget.h"
 #include "tags/TagController.h"
 #include "core/PathUtils.h"
 
@@ -1030,12 +1031,22 @@ QVariantList AppController::savedFolders() const {
 }
 
 bool AppController::openStartTarget() {
+    m_startGelesen = true;
     if (m_startFolder.isEmpty() || !m_pane) return false;
     m_pane->openFolder(m_startFolder);
     m_pane->setPendingFullscreen(m_startFile);
     m_startFolder.clear();
     m_startFile.clear();
     return true;
+}
+
+void AppController::openExternal(const QString& path) {
+    const mg::StartTarget t = mg::parseStartTarget({ QString(), path }, QDir::currentPath());
+    if (t.folder.isEmpty()) return;
+    if (!m_startGelesen) { setStartTarget(t.folder, t.file); return; }
+    if (!m_pane) return;
+    m_pane->openFolder(t.folder);
+    m_pane->setPendingFullscreen(t.file);
 }
 
 void AppController::openBookmark(const QString& path) {

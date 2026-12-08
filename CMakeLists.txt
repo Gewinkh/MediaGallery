@@ -7,6 +7,12 @@ endif()
 
 project(MediaGallery VERSION 1.0.0 LANGUAGES CXX)
 
+#  macOS: `cmake --install` legt das Bundle dorthin, wo Finder, Spotlight und Launchpad Programme suchen.
+#  Nur ohne eigene Angabe - ein gesetztes Praefix bleibt, wie es ist.
+if(APPLE AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+    set(CMAKE_INSTALL_PREFIX "/Applications" CACHE PATH "Installationsziel" FORCE)
+endif()
+
 #  Bauzeitmessung: Release-Vollbau, ohne ccache, frischer Build-Ordner je Lauf,
 #  Ninja, i7-11370H (4C/8T). Minimum aus zwei Laeufen, Sekunden.
 #
@@ -51,7 +57,7 @@ if(APPLE)
             ERROR_QUIET)
         set(MG_MACOS_LIBCXX_INCLUDE "${MG_MACOS_SDK_PATH}/usr/include/c++/v1")
         if(EXISTS "${MG_MACOS_LIBCXX_INCLUDE}/utility")
-            include_directories(SYSTEM BEFORE "${MG_MACOS_LIBCXX_INCLUDE}")
+            include_directories(BEFORE SYSTEM "${MG_MACOS_LIBCXX_INCLUDE}")
             message(STATUS "macOS libc++ headers: ${MG_MACOS_LIBCXX_INCLUDE}")
         endif()
     endif()
@@ -212,6 +218,7 @@ add_library(mg_lib STATIC
     src/core/FileBrowseModel.h
     src/core/FolderImages.cpp
     src/core/FolderImages.h
+    src/core/FromChars.h
     src/core/ISettings.h
     src/core/MGAudioList.cpp
     src/core/MGAudioList.h
@@ -487,7 +494,15 @@ endif()
 
 include(GNUInstallDirs)
 
-add_library(mg_qml OBJECT qml.qrc src/app/DrawnIconRegister.cpp)
+#  Leere Seite fuer PdfSurface: jedes PdfDocument braucht eine eigene Quelle, gelesen wird in C++.
+#  Beim Konfigurieren erzeugt statt eingecheckt, damit ein frischer Klon ohne Zusatzdatei baut.
+set(MG_LEERPDF_DIR ${CMAKE_BINARY_DIR}/mg_leerpdf)
+file(CONFIGURE OUTPUT ${MG_LEERPDF_DIR}/leer.pdf @ONLY CONTENT
+    "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n184\n%%EOF\n")
+file(CONFIGURE OUTPUT ${MG_LEERPDF_DIR}/leer.qrc @ONLY CONTENT
+    "<RCC>\n    <qresource prefix=\"/\">\n        <file alias=\"qml/pdf/leer.pdf\">leer.pdf</file>\n    </qresource>\n</RCC>\n")
+
+add_library(mg_qml OBJECT qml.qrc ${MG_LEERPDF_DIR}/leer.qrc src/app/DrawnIconRegister.cpp)
 set_target_properties(mg_qml PROPERTIES AUTOMOC OFF)
 target_include_directories(mg_qml PRIVATE src)
 target_link_libraries(mg_qml PRIVATE Qt6::Core Qt6::Qml Qt6::Quick)
@@ -576,4 +591,21 @@ if(APPLE)
     qt_add_resources(MediaGallery mg_logo PREFIX "/logo" BASE ${MG_MACOS_ICON_DIR}
                      FILES ${MG_MACOS_ICON_PNG})
     target_compile_definitions(MediaGallery PRIVATE MG_HAVE_LOGO)
+
+    #  "Oeffnen mit" im Finder: Dateitypen ins Info.plist, aus denselben Endungen wie die `.desktop`-Datei.
+    #  Qt schreibt das Info.plist beim Konfigurieren; die Endungen kennt nur C++, also traegt sie ein
+    #  Werkzeug nach dem Bau nach - erneut, sobald Programm, Werkzeug oder Info.plist neuer sind.
+    enable_language(OBJCXX)
+    add_executable(mg_plistgen tools/mg_plistgen.mm)
+    target_include_directories(mg_plistgen PRIVATE src)
+    target_link_libraries(mg_plistgen PRIVATE Qt6::Core
+        "-framework Foundation" "-framework UniformTypeIdentifiers")
+    set(MG_MACOS_PLIST_STEMPEL ${CMAKE_BINARY_DIR}/macos-plist.stamp)
+    add_custom_command(
+        OUTPUT ${MG_MACOS_PLIST_STEMPEL}
+        COMMAND mg_plistgen $<TARGET_BUNDLE_CONTENT_DIR:MediaGallery>/Info.plist
+        COMMAND ${CMAKE_COMMAND} -E touch ${MG_MACOS_PLIST_STEMPEL}
+        DEPENDS MediaGallery mg_plistgen $<TARGET_BUNDLE_CONTENT_DIR:MediaGallery>/Info.plist
+        COMMENT "macOS-Dateitypen")
+    add_custom_target(mg_macos_plist ALL DEPENDS ${MG_MACOS_PLIST_STEMPEL})
 endif()

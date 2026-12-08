@@ -1,5 +1,6 @@
 #include "html/HtmlLayout.h"
 
+#include "core/FromChars.h"
 #include "html/HtmlBild.h"
 
 #include <QFont>
@@ -343,7 +344,7 @@ private:
         std::string_view v = m_d.attribut(el, name, &steht);
         while (!v.empty() && v.front() == ' ') v.remove_prefix(1);
         float z = 0;
-        const auto r = std::from_chars(v.data(), v.data() + v.size(), z);
+        const auto r = mg::fromChars(v.data(), v.data() + v.size(), z);
         if (!steht || r.ec != std::errc() || z < 0) return 0;
         da = true;
         if (r.ptr < v.data() + v.size() && *r.ptr == '%') {
@@ -409,7 +410,7 @@ private:
                 std::string_view v = m_d.attribut(K.knoten, m_attrViewBox);
                 while (n < 4 && !v.empty()) {
                     while (!v.empty() && (v.front() == ' ' || v.front() == ',')) v.remove_prefix(1);
-                    const auto r = std::from_chars(v.data(), v.data() + v.size(), vb[n]);
+                    const auto r = mg::fromChars(v.data(), v.data() + v.size(), vb[n]);
                     if (r.ec != std::errc()) break;
                     v.remove_prefix(size_t(r.ptr - v.data()));
                     ++n;
@@ -1134,7 +1135,7 @@ private:
     float rohLaenge(std::string_view w, float em, float bezug, bool& fr) const {
         fr = false;
         float v = 0;
-        const auto [p, ec] = std::from_chars(w.data(), w.data() + w.size(), v);
+        const auto [p, ec] = mg::fromChars(w.data(), w.data() + w.size(), v);
         if (ec != std::errc() || v < 0) return NAN;
         const std::string_view e(p, size_t(w.data() + w.size() - p));
         if (e == "px" || (e.empty() && v == 0)) return v;

@@ -23,7 +23,7 @@ stores its data are in **[FEATURES.md](FEATURES.md)**.
 - **Tables** - `.csv` and `.tsv` open as an editable table with detected separator and header row, formulas (`=A1+B2`), filter and sorting; a DATEV booking batch (`EXTF`/`DTVF`) is recognised by its content, shows a file-header summary and debit/credit totals, and stays read-only.
 - **Live transliteration** - type Latin, get Arabic, Hiragana or Katakana while you write.
 - **Appearance** - every colour of the interface is adjustable, the editor has its own separate palette, and both can be exported and shared.
-- **Desktop integration (Linux)** - an application menu entry with its own icon, and *Open with* for supported files and folders.
+- **Desktop integration (Linux, macOS)** - an application menu entry (Linux) or an app in *Applications* (macOS) with its own icon, and *Open with* for supported files and folders.
 
 ---
 
@@ -132,12 +132,25 @@ cmake --build build --parallel 2
 open build/MediaGallery.app
 ```
 
+#### Install
+
+```bash
+cmake --install build
+```
+
+Copies `MediaGallery.app` to `/Applications` (set `-DCMAKE_INSTALL_PREFIX` when configuring to
+choose another place). Finder then lists MediaGallery under *Open With* for images, audio, video,
+PDF, Word and text files and for folders, and you can drop a file or folder on its Dock icon. It
+never replaces the app that already opens a file type by default; choose it under *Get Info ▸ Open
+with ▸ Change All* if you want it there.
+
 ---
 
 ## Changelog
 
 ### Latest
-- **Improvement**: **Text editor**: The line-number column now draws about three times faster. Large Markdown files switch to editable text about three times faster, and scrolling remains stable after resizing. Plain Latin lines skip unnecessary glyph shaping, and lines that re-wrap no longer measure their letters again, with identical output. Dragging the divider with two large raw files open on a 1080p screen improved from about 41 to 51 frames per second. Hidden labels no longer re-measure while dragging, reducing CPU usage by about 4 %. The status bar now shows the correct line count for large files. Indent guides, bracket boxes and search highlights redraw only where needed, reducing CPU usage by about 15 % while dragging.
+- **New**: **macOS**: MediaGallery can now be opened from Finder's *Open With* menu for images, audio, video, PDF, Word, text files and folders. Files can also be opened by dropping them onto the Dock icon. They open in the existing window, with the containing folder in the gallery and the selected file in full screen. `cmake --install build` now installs the app to `/Applications` without changing existing default apps.
+- **Fix**: **macOS**: Fixed building with Apple's compiler by replacing an unsupported standard-library feature in the HTML view. Fresh checkouts now build without requiring an extra placeholder file. Also fixed fast table search on Apple Silicon: all three test cells are now found after testing with over 51 million comparisons.
 
 ---
 

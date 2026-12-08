@@ -1,4 +1,7 @@
 #include <QGuiApplication>
+#include <QFileOpenEvent>
+#include <functional>
+#include <utility>
 #include <QFont>
 #include <QElapsedTimer>
 #include <QFile>
@@ -85,6 +88,33 @@ void startMark(const char* what) {
           static_cast<long long>(g_startClock.elapsed()), startRssKb());
 }
 
+//  macOS reicht "Oeffnen mit" und das Ablegen aufs Dock-Symbol als Ereignis an die Anwendung, nicht als
+//  Startargument - beim Start wie bei laufendem Fenster. `event()` statt eines Filters: der saehe jedes Ereignis.
+class MgApplication : public QGuiApplication {
+public:
+    using QGuiApplication::QGuiApplication;
+
+    //  Was vor dem Ziel ankommt, wartet und wird beim Setzen nachgereicht.
+    void setOeffnen(std::function<void(const QString&)> ziel) {
+        m_oeffnen = std::move(ziel);
+        for (const QString& p : std::exchange(m_wartend, {})) m_oeffnen(p);
+    }
+
+protected:
+    bool event(QEvent* e) override {
+        if (e->type() != QEvent::FileOpen) return QGuiApplication::event(e);
+        const auto* o = static_cast<QFileOpenEvent*>(e);
+        const QString p = o->file().isEmpty() ? o->url().toString() : o->file();
+        if (m_oeffnen) m_oeffnen(p);
+        else m_wartend.append(p);
+        return true;
+    }
+
+private:
+    std::function<void(const QString&)> m_oeffnen;
+    QStringList m_wartend;
+};
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -114,7 +144,7 @@ int main(int argc, char* argv[]) {
     // Eigener Dateidialog statt des nativen.
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 
-    QGuiApplication app(argc, argv);
+    MgApplication app(argc, argv);
     startMark("QGuiApplication steht");
 
 #ifdef MG_DEV_KEYLOG
@@ -174,6 +204,12 @@ int main(int argc, char* argv[]) {
     }
     appController.setThumbnailLoader(&thumbLoader);
     auto* pane0 = qobject_cast<PaneController*>(appController.addPane());
+    app.setOeffnen([&appController](const QString& pfad) {
+        if (g_startLog)
+            qInfo("[START] %-32s %6lld ms   %s", "Oeffnen-Ereignis",
+                  static_cast<long long>(g_startClock.elapsed()), qPrintable(pfad));
+        appController.openExternal(pfad);
+    });
     ViewerController    viewerController;
     PdfThumbnailProvider pdfThumbs;
     // Editor-Zustand liegt je Kachel in PdfSurface; hier nur die globale Einstellung.

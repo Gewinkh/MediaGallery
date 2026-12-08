@@ -1,5 +1,6 @@
 #include "html/HtmlPaint.h"
 
+#include "core/FromChars.h"
 #include "html/HtmlBild.h"
 
 #include <QGlyphRun>
@@ -72,7 +73,7 @@ bool funktion(std::string_view v, std::string_view& name, std::string_view& arg)
 
 bool zahl(std::string_view v, float& z, std::string_view& einheit) {
     if (!v.empty() && v.front() == '+') v.remove_prefix(1);
-    const auto [e, fehler] = std::from_chars(v.data(), v.data() + v.size(), z);
+    const auto [e, fehler] = mg::fromChars(v.data(), v.data() + v.size(), z);
     if (fehler != std::errc()) return false;
     einheit = v.substr(size_t(e - v.data()));
     return true;
@@ -591,7 +592,7 @@ void schreibeSvg(const Dokument& d, const Stile& s, uint32_t el, bool wurzel, bo
             const std::string_view v = getrimmt(deck[i]);
             const bool prozent = !v.empty() && v.back() == '%';
             const std::string_view zahl = prozent ? v.substr(0, v.size() - 1) : v;
-            if (std::from_chars(zahl.data(), zahl.data() + zahl.size(), alt).ec != std::errc()) alt = 1;
+            if (mg::fromChars(zahl.data(), zahl.data() + zahl.size(), alt).ec != std::errc()) alt = 1;
             if (prozent) alt /= 100;
         }
         //  to_chars statt printf: das Gebietsschema der App schriebe ein Komma, QtSvg laese 0.

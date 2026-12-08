@@ -1,5 +1,6 @@
 #include "html/HtmlCss.h"
 
+#include "core/FromChars.h"
 #include "html/HtmlStyle.h"
 
 #include <algorithm>
@@ -370,7 +371,7 @@ std::string htmlLaenge(std::string_view v, bool nullErlaubt = false) {
     while (i < v.size() && ((v[i] >= '0' && v[i] <= '9') || v[i] == '.')) ++i;
     if (i == 0) return {};
     double zahl = 0;
-    if (std::from_chars(v.data(), v.data() + i, zahl).ec != std::errc() || (zahl <= 0 && !nullErlaubt)) return {};
+    if (mg::fromChars(v.data(), v.data() + i, zahl).ec != std::errc() || (zahl <= 0 && !nullErlaubt)) return {};
     char b[32];
     const auto r = std::to_chars(b, b + sizeof b, zahl);
     return std::string(b, r.ptr) + (i < v.size() && v[i] == '%' ? "%" : "px");
@@ -849,7 +850,7 @@ uint32_t Stilblatt::medienliste(std::string_view text_, uint32_t eltern) {
                 m.vergleich = MGleich;
                 auto laenge = [&](const std::string& v) {
                     double zahl = 0;
-                    const auto [ende, fehler] = std::from_chars(v.data(), v.data() + v.size(), zahl);
+                    const auto [ende, fehler] = mg::fromChars(v.data(), v.data() + v.size(), zahl);
                     if (fehler != std::errc() || zahl < 0) return false;
                     const std::string_view einheit = std::string_view(v).substr(size_t(ende - v.data()));
                     if (einheit == "px" || (einheit.empty() && zahl == 0)) {}

@@ -11,19 +11,25 @@ What is simply *not built yet* is listed separately at the end, under
 
 ## Platform
 
-**Each *Open with* starts a new window of the app.**
-Why: the app does not hand files to an already running window. If both windows
+**On Linux, each *Open with* starts a new window of the app.**
+Why: the app does not hand files to an already running window (on macOS it does). If both windows
 change tags in the same folder, the one that saves last wins; a setting changed in
 both keeps the last value.
 Workaround: open further files from the running window instead.
 
-**With several files selected, *Open with* shows only the first.**
+**With several files selected, *Open with* shows only one.**
 Why: the file manager hands all of them to one start, and one start shows one file.
+On Linux that is the first file; on macOS the files arrive one after another and the
+window ends on the last.
 
 **Some file types are missing from *Open with*.**
 Why: the system's type list has no entry for them (for example `.ini`, `.conf` and
 the app's own `.mgstore`). Files the desktop recognises as plain text still list
-the app.
+the app. On macOS this affects text files whose type the system does not know
+(for example `.rs`, `.sql`, `.go`, `.toml`): other editors claim them the same way,
+and the system would pick the default among them at random.
+The other way round, on macOS *Open With* also lists the app for image, video and
+text formats it cannot show (for example `.psd`); opening one shows only its folder.
 
 **On Linux, videos are decoded by the processor, not the graphics card.**
 Why: on laptops with two graphics chips the graphics card's decoder could hang
@@ -39,10 +45,11 @@ takes about 20 % of one core more than in OpenGL mode `[VID-19]`. If
 the conversion falls behind, frames are skipped, the sound keeps its pace.
 Workaround: choose OpenGL or Vulkan in *Settings ▸ General*.
 
-**Only Linux is fully tested; macOS has been built once, Windows never.**
+**Only Linux is fully tested; on macOS only the build and the text search are checked, Windows never.**
 Why: development happens on Arch Linux. On a Mac (Apple Silicon, Qt from
-Homebrew) the app builds, shows its icon and starts, but its features have not
-been checked one by one there.
+Homebrew) the app builds, shows its icon and starts, and the fast text search
+behind table search was checked on the hardware, but the other features have
+not been checked one by one there.
 
 **The macOS app only runs on a Mac that has Qt installed, and it is not signed.**
 Why: the app bundle uses the Qt libraries of the Mac it was built on instead of
@@ -816,8 +823,9 @@ Planned work, not limits. Once something is built, it moves to
 - **Search in the formatted Markdown view** - the editable text has it (`Ctrl+F`).
 - **Desktop integration for Windows and macOS** - an installer that brings the
   needed Qt files along, a Start menu entry and *Open with*. On Linux this exists
-  (see the README); on macOS the app has its icon but nothing else; on Windows
-  `cmake --install` copies only the program, which does not run there on its own.
+  (see the README); on macOS the app has its icon and *Open With*, but still needs the
+  Qt of the Mac it was built on; on Windows `cmake --install` copies only the
+  program, which does not run there on its own.
 - **PDF of DATEV booking batches** - normal CSV and TSV tables can be saved as PDF,
   the booking view not yet.
 - **Own drawing for the formatted Markdown view** - would bring quote bars, shaded
