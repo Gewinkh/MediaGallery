@@ -1,6 +1,7 @@
 #pragma once
 #include "editor/MarkdownParser.h"
 #include "editor/MermaidDiagramm.h"
+#include "editor/TexFormel.h"
 #include "editor/SyntaxPalette.h"
 
 #include <QFont>
@@ -80,8 +81,21 @@ struct DiagrammBild {
     QTextBlock block;
     mmd::Diagramm diagramm;
     QFont schrift;
+    size_t schluessel = 0;   // Quelle, Schrift, Farben und Linienart: gleicher Schluessel, gleiches Bild
 };
 inline constexpr QLatin1StringView kDiagrammSchema("mg-mmd:");
+
+// Formel als Bild-Platzhalter wie ein Diagramm; im Fliesstext so aufgefuellt, dass Qts Mitte-Ausrichtung genau
+// `oben` ueber der Grundlinie reserviert.
+struct FormelBild {
+    int position = -1;
+    tex::Formel formel;
+    QSizeF groesse;
+    qreal oben = 0;
+    qreal grundlinie = 0;     // Bildoberkante -> Grundlinie der Formel
+    QColor farbe;
+};
+inline constexpr QLatin1StringView kFormelSchema("mg-tex:");
 
 class RenderedDocument : public QTextDocument {
 public:
@@ -91,6 +105,7 @@ public:
     QList<QTextTable*> tables;    // von oben nach unten, ohne die Karte der Kopfdaten
     QList<QuoteFrame> quotes;     // nach Anfang, aeussere vor inneren
     QList<DiagrammBild> diagramme;
+    QList<FormelBild> formeln;
     mmd::Farben diagrammFarben;
     bool diagrammeGeschwungen = false;
     QColor tableLine;
@@ -127,6 +142,12 @@ QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qre
 // `tableHead`) schlank die Linie unter dem Kopf, voll die Kopfflaeche; ohne `kopf` faellt beides weg bzw. in `out`.
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf = nullptr);
 
+const FormelBild* formelZu(const RenderedDocument& doc, const QString& name);
+QRectF formelLage(const RenderedDocument& doc, const FormelBild& f);
+void maleFormel(QPainter& p, const FormelBild& f, const QRectF& ziel);
+// `massstab` = Geraetepixel je Dokumentpixel.
+QImage formelBild(const FormelBild& f, qreal massstab);
+
 const DiagrammBild* diagrammZu(const RenderedDocument& doc, const QString& name);
 QRectF diagrammLage(const RenderedDocument& doc, const DiagrammBild& d);
 // Zoom relativ zum Grundmassstab, Mitte in Diagrammeinheiten (negativ: oben links); `stand` loest das Neumalen aus.
@@ -139,6 +160,9 @@ inline constexpr int kDiagrammGrund = QTextFormat::UserProperty + 3;
 qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite);
 void maleDiagramm(QPainter& p, const RenderedDocument& doc, const DiagrammBild& d, const QRectF& ziel,
                   const DiagrammSicht* sicht = nullptr, qreal grund = 1);
+//  Ohne Dokument, fuer den Maler-Faden der Ansicht.
+void maleDiagramm(QPainter& p, const mmd::Farben& farben, bool geschwungen, const DiagrammBild& d, const QRectF& ziel,
+                  const DiagrammSicht* sicht, qreal grund);
 // Zoom von "alles passt" bis "drei Knoten fuellen die Breite"; liefert den Massstab Diagramm -> Kasten.
 qreal diagrammBegrenzen(const DiagrammBild& d, QSizeF kasten, qreal grund, DiagrammSicht& s);
 bool diagrammUeberstehend(const DiagrammBild& d, QSizeF kasten, qreal grund, const DiagrammSicht& s);

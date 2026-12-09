@@ -58,12 +58,13 @@ enum InlineFlag : quint16 {
 };
 
 struct Run {
-    enum Kind : quint8 { Text, Break, Image };
+    enum Kind : quint8 { Text, Break, Image, Math };
     Kind    kind = Text;
-    QString text;                    // bei Image der Alternativtext
+    QString text;                    // bei Image der Alternativtext, bei Math die TeX-Quelle
     quint16 flags = 0;
     QString href;                    // nicht leer = Verweis
     QString src;                     // Image
+    bool    anzeige = false;         // Math: abgesetzt gesetzt (`$$`, `\[`)
 };
 
 // `footnotes` nur fuer die Nummer eines `[^x]`: Position in der Liste + 1.

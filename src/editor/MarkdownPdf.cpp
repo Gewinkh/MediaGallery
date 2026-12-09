@@ -197,6 +197,10 @@ int writePdf(const Document& doc, RenderStyle style, const PdfOptions& opt, cons
             const QRectF r = diagrammLage(*td, d);
             if (r.intersects(band)) maleDiagramm(p, *td, d, r);
         }
+        for (const FormelBild& f : std::as_const(td->formeln)) {
+            const QRectF r = formelLage(*td, f);
+            if (r.intersects(band)) maleFormel(p, f, r);
+        }
         p.restore();
 
         p.setFont(fussSchrift);

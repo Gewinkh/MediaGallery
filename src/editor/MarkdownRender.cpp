@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <QAbstractTextDocumentLayout>
+#include <QFontMetrics>
 #include <QFontMetricsF>
+#include <QtMath>
 #include <QGlyphRun>
 #include <QTextLayout>
 #include <QDir>
@@ -89,6 +91,7 @@ private:
     bool m_afterFrame = false;
     qreal m_gap = 0;
     qreal m_px;
+    tex::Vorrat m_formeln;   // Masse aller Formeln des Dokuments
     qreal m_indentPx;
     QColor m_text, m_muted, m_border, m_codeBg, m_link, m_heading, m_codeFg, m_mark;
     QTextCharFormat m_cfText, m_cfMuted;
@@ -111,7 +114,9 @@ private:
     void paragraph(const QString& text, const Ctx& c, QTextBlockFormat bf);
     void heading(const Block& b, const Ctx& c);
     void code(const Block& b, const Ctx& c);
-    void diagramm(mmd::Diagramm d, const Ctx& c);
+    void diagramm(mmd::Diagramm d, const Ctx& c, const QString& quelle);
+    void formel(const QString& quelle, const QTextCharFormat& base, bool anzeige, bool block);
+    void formelBlock(const QString& quelle, const Ctx& c);
     void quote(const Block& b, const Ctx& c);
     void calloutAnfang(const QString& typ, const QString& titel, const QString& rest, const Ctx& c);
     void list(const Block& b, const Ctx& c);
@@ -289,6 +294,16 @@ void Builder::inlines(const QList<Run>& runs, const QTextCharFormat& base) {
             image(r, base);
             continue;
         }
+        if (r.kind == Run::Math) {
+            QTextCharFormat f = base;
+            if (!r.href.isEmpty()) {
+                f.setAnchor(true);
+                f.setAnchorHref(r.href);
+                f.setForeground(m_link);
+            }
+            formel(r.text, f, r.anzeige, false);
+            continue;
+        }
         QTextCharFormat f = base;
         if (r.flags & Bold) f.setFontWeight(QFont::Bold);
         if (r.flags & Italic) f.setFontItalic(true);
@@ -443,9 +458,14 @@ void Builder::rule(const Ctx& c, qreal top, qreal bottom) {
 // zeichnen, das tut die Oberflaeche dahinter. Der Abstandshalter davor traegt den oberen Rand, sonst fiele er mit
 // dem unteren des Blocks davor zusammen.
 void Builder::code(const Block& b, const Ctx& c) {
+    if (b.info.section(QLatin1Char(' '), 0, 0, QString::SectionSkipEmpty).compare(u"math", Qt::CaseInsensitive) == 0
+        && !b.text.trimmed().isEmpty()) {
+        formelBlock(b.text, c);
+        return;
+    }
     if (b.info.section(QLatin1Char(' '), 0, 0, QString::SectionSkipEmpty).compare(u"mermaid", Qt::CaseInsensitive) == 0) {
         if (auto d = mmd::zerlege(b.text)) {
-            diagramm(std::move(*d), c);
+            diagramm(std::move(*d), c, b.text);
             return;
         }
     }
@@ -516,19 +536,76 @@ void Builder::code(const Block& b, const Ctx& c) {
     m_gap = m_px * 0.8;
 }
 
-void Builder::diagramm(mmd::Diagramm d, const Ctx& c) {
-    QFont schrift = m_st.body;
-    schrift.setPixelSize(qMax(8, qRound(m_px * 0.875)));
-    mmd::auslegen(d, schrift);
-    const QString name = kDiagrammSchema + QString::number(m_doc->diagramme.size());
-    //  Ein Pixel Platzhalter: Qt zeichnet Bilder im PDF selbst, dort soll es nichts zeigen; ohne Eintrag suchte Qt
-    //  eine Datei dieses Namens.
+// Ein Pixel Platzhalter: Qt zeichnet Bilder im PDF selbst, dort soll es nichts zeigen; ohne Eintrag suchte Qt
+// eine Datei dieses Namens.
+const QImage& leerBild() {
     static const QImage leer = [] {
         QImage i(1, 1, QImage::Format_ARGB32_Premultiplied);
         i.fill(Qt::transparent);
         return i;
     }();
-    m_doc->addResource(QTextDocument::ImageResource, QUrl(name), leer);
+    return leer;
+}
+
+void Builder::formel(const QString& quelle, const QTextCharFormat& base, bool anzeige, bool block) {
+    QFont schrift = m_st.body;
+    const int px = base.font().pixelSize();
+    schrift.setPixelSize(px > 0 ? px : int(m_px));
+    tex::Formel f = tex::setze(quelle, schrift, anzeige, &m_formeln);
+    if (f.breite <= 0 || f.oben + f.unten <= 0) {
+        m_cur.insertText(quelle, base);
+        return;
+    }
+    FormelBild fb;
+    fb.farbe = base.hasProperty(QTextFormat::ForegroundBrush) ? base.foreground().color() : m_text;
+    const QString name = kFormelSchema + QString::number(m_doc->formeln.size());
+    m_doc->addResource(QTextDocument::ImageResource, QUrl(name), leerBild());
+    QTextImageFormat bf;
+    bf.setFont(schrift);
+    if (base.isAnchor()) {
+        bf.setAnchor(true);
+        bf.setAnchorHref(base.anchorHref());
+    }
+    qreal oben = f.oben, unten = f.unten;
+    if (block) {
+        fb.oben = oben + unten;
+        bf.setMaximumWidth(QTextLength(QTextLength::PercentageLength, 100));
+    } else {
+        //  Qt rechnet mit der ganzzahligen x-Hoehe der Schrift am Format (in einem Treiber nachgemessen).
+        const qreal hx = QFontMetrics(schrift).xHeight() / 2.0;
+        if (oben - unten >= hx) unten = oben - hx;
+        else oben = unten + hx;
+        fb.oben = oben;
+        bf.setVerticalAlignment(QTextCharFormat::AlignMiddle);
+    }
+    fb.grundlinie = oben;
+    fb.groesse = QSizeF(std::ceil(f.breite), oben + unten);
+    bf.setName(name);
+    bf.setWidth(fb.groesse.width());
+    bf.setHeight(fb.groesse.height());
+    fb.position = m_cur.position();
+    fb.formel = std::move(f);
+    m_cur.insertImage(bf);
+    m_doc->formeln.append(std::move(fb));
+}
+
+void Builder::formelBlock(const QString& quelle, const Ctx& c) {
+    QTextBlockFormat bf;
+    bf.setAlignment(Qt::AlignHCenter);
+    bf.setTopMargin(m_px * 0.3);
+    bf.setBottomMargin(m_px * 0.8);
+    bf.setIndent(c.indent);
+    const QTextCharFormat cf = charFormat(c);
+    beginBlock(bf, cf);
+    formel(quelle, cf, true, true);
+}
+
+void Builder::diagramm(mmd::Diagramm d, const Ctx& c, const QString& quelle) {
+    QFont schrift = m_st.body;
+    schrift.setPixelSize(qMax(8, qRound(m_px * 0.875)));
+    mmd::auslegen(d, schrift);
+    const QString name = kDiagrammSchema + QString::number(m_doc->diagramme.size());
+    m_doc->addResource(QTextDocument::ImageResource, QUrl(name), leerBild());
     QTextBlockFormat bf;
     bf.setAlignment(Qt::AlignHCenter);
     bf.setBottomMargin(m_px * 0.8);
@@ -540,7 +617,11 @@ void Builder::diagramm(mmd::Diagramm d, const Ctx& c) {
     f.setHeight(std::ceil(d.groesse.height()));
     f.setMaximumWidth(QTextLength(QTextLength::PercentageLength, 100));
     m_cur.insertImage(f);
-    m_doc->diagramme.append({m_cur.block(), std::move(d), schrift});
+    const mmd::Farben& fa = m_doc->diagrammFarben;
+    size_t schluessel = qHashMulti(0, quelle, schrift.toString(), m_doc->diagrammeGeschwungen);
+    for (const QColor& farbe : {fa.text, fa.linie, fa.flaeche, fa.rahmen, fa.gruppe, fa.gruppenRahmen, fa.grund, fa.leise, fa.akzent})
+        schluessel = qHashMulti(schluessel, farbe.rgba());
+    m_doc->diagramme.append({m_cur.block(), std::move(d), schrift, schluessel});
 }
 
 // Das Zitat ist ein getoenter Kasten; den Balken am linken Rand zeichnet `MarkdownGrid` aus `quotes`, denn Qts Rahmen
@@ -947,6 +1028,47 @@ QString languageForFence(const QString& info) {
     return perEndung.kind != ScannerKind::PlainText ? QString(perEndung.id) : QString();
 }
 
+const FormelBild* formelZu(const RenderedDocument& doc, const QString& name) {
+    if (!name.startsWith(kFormelSchema)) return nullptr;
+    bool ok = false;
+    const int i = QStringView(name).mid(kFormelSchema.size()).toInt(&ok);
+    return ok && i >= 0 && i < doc.formeln.size() ? &doc.formeln[i] : nullptr;
+}
+
+QRectF formelLage(const RenderedDocument& doc, const FormelBild& f) {
+    const QTextBlock b = doc.findBlock(f.position);
+    const QTextLayout* tl = b.isValid() ? b.layout() : nullptr;
+    if (!tl || tl->lineCount() == 0 || f.groesse.isEmpty()) return {};
+    const int rel = f.position - b.position();
+    const QTextLine z = tl->lineForTextPosition(rel);
+    if (!z.isValid()) return {};
+    const qreal a = z.cursorToX(rel), e = z.cursorToX(rel + 1);
+    const qreal s = std::abs(e - a) / f.groesse.width();
+    const QPointF pos = doc.documentLayout()->blockBoundingRect(b).topLeft();
+    return {pos.x() + std::min(a, e), pos.y() + z.y() + z.ascent() - f.oben * s, f.groesse.width() * s,
+            f.groesse.height() * s};
+}
+
+void maleFormel(QPainter& p, const FormelBild& f, const QRectF& ziel) {
+    if (ziel.isEmpty() || f.groesse.isEmpty()) return;
+    p.save();
+    p.translate(ziel.topLeft());
+    const qreal s = ziel.width() / f.groesse.width();
+    p.scale(s, s);
+    tex::male(p, f.formel, QPointF(0, f.grundlinie), f.farbe);
+    p.restore();
+}
+
+QImage formelBild(const FormelBild& f, qreal massstab) {
+    const QSize px(qMax(1, qCeil(f.groesse.width() * massstab - 0.01)), qMax(1, qCeil(f.groesse.height() * massstab - 0.01)));
+    QImage img(px, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    QPainter p(&img);
+    p.scale(massstab, massstab);
+    tex::male(p, f.formel, QPointF(0, f.grundlinie), f.farbe);
+    return img;
+}
+
 const DiagrammBild* diagrammZu(const RenderedDocument& doc, const QString& name) {
     if (!name.startsWith(kDiagrammSchema)) return nullptr;
     bool ok = false;
@@ -976,6 +1098,11 @@ qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite) {
 
 void maleDiagramm(QPainter& p, const RenderedDocument& doc, const DiagrammBild& d, const QRectF& ziel,
                   const DiagrammSicht* sicht, qreal grund) {
+    maleDiagramm(p, doc.diagrammFarben, doc.diagrammeGeschwungen, d, ziel, sicht, grund);
+}
+
+void maleDiagramm(QPainter& p, const mmd::Farben& farben, bool geschwungen, const DiagrammBild& d, const QRectF& ziel,
+                  const DiagrammSicht* sicht, qreal grund) {
     p.save();
     p.translate(ziel.topLeft());
     if (sicht) {
@@ -988,7 +1115,7 @@ void maleDiagramm(QPainter& p, const RenderedDocument& doc, const DiagrammBild& 
         p.scale(ziel.width() / std::ceil(d.diagramm.groesse.width()),
                 ziel.height() / std::ceil(d.diagramm.groesse.height()));
     }
-    mmd::male(p, d.diagramm, d.schrift, doc.diagrammFarben, doc.diagrammeGeschwungen);
+    mmd::male(p, d.diagramm, d.schrift, farben, geschwungen);
     p.restore();
 }
 

@@ -427,6 +427,97 @@ Item {
                 }
             }
 
+            SettingsGroup {
+                key: "general.frame-rate"
+                title: App.uiText(App.language, "SettingsGenFrameRate")
+                Layout.fillWidth: true
+
+                ColumnLayout {
+                    id: rateCol
+                    Layout.fillWidth: true
+                    spacing: 6
+                    readonly property var stops: App.frameRateStops
+                    //  Ein gemerkter Wert ueber dem Schirm (anderer Monitor) steht auf der hoechsten Stufe.
+                    readonly property int idx: {
+                        const v = App.frameRate > 0 ? App.frameRateEffective : App.frameRateScreen
+                        const i = stops.indexOf(v)
+                        return i >= 0 ? i : stops.length - 1
+                    }
+                    function label(hz) {
+                        return hz + " Hz" + (hz === App.frameRateScreen ? " " + App.uiText(App.language, "SettingsGenFrameRateMax") : "")
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: App.uiText(App.language, "SettingsGenFrameRateHint")
+                        color: App.themeTextMuted
+                        font.pixelSize: 11
+                    }
+
+                    Switch {
+                        id: rateAuto
+                        text: App.uiText(App.language, "SettingsGenFrameRateAuto").arg(App.frameRateScreen)
+                        checked: App.frameRate === 0
+                        onToggled: App.setFrameRate(checked ? 0 : rateCol.stops[rateSlider.value])
+                        contentItem: Text {
+                            text: parent.text; color: App.themeTextPrimary
+                            leftPadding: parent.indicator.width + 6
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Slider {
+                            id: rateSlider
+                            objectName: "frameRateSlider"
+                            Layout.fillWidth: true
+                            enabled: !rateAuto.checked
+                            from: 0; to: Math.max(1, rateCol.stops.length - 1); stepSize: 1
+                            snapMode: Slider.SnapAlways
+                            value: rateCol.idx
+                            onMoved: App.setFrameRate(rateCol.stops[Math.round(value)])
+                        }
+                        Label {
+                            text: rateCol.label(rateCol.stops[Math.round(rateSlider.value)] ?? App.frameRateEffective)
+                            color: App.themeTextPrimary
+                            Layout.preferredWidth: 90
+                        }
+                    }
+
+                    //  Stufen unter den Rastpunkten des Reglers, nicht gleichmaessig ueber die Breite.
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.rightMargin: 102
+                        implicitHeight: 14
+                        Repeater {
+                            model: rateCol.stops
+                            delegate: Text {
+                                required property int index
+                                required property int modelData
+                                text: modelData
+                                color: App.themeTextMuted
+                                font.pixelSize: 10
+                                x: rateSlider.leftPadding + rateSlider.availableWidth * index
+                                   / Math.max(1, rateCol.stops.length - 1) - width / 2
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: App.frameRateApplies
+                              ? App.uiText(App.language, "SettingsGenFrameRateNow").arg(App.frameRateEffective)
+                              : App.uiText(App.language, "SettingsGenFrameRateGpu")
+                        color: App.themeTextMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+
             //  Die Schreibweise zum Nachsehen - eine Formel tippt man selten
             //  genug, um sie nicht auswendig zu koennen.
             SettingsGroup {

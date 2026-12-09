@@ -10,6 +10,7 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -904,6 +905,9 @@ void MarkdownView::diagrammHoeheAnwenden(int i) {
 
 MarkdownViewport::MarkdownViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
+    //  Ein Faden fuer alle Diagramme; er haelt eigene Schriften und Glyphen, die eine Zoom- oder Zugfolge ueberdauern.
+    m_malPool.setMaxThreadCount(1);
+    m_malPool.setExpiryTimeout(2000);
     setFiltersChildMouseEvents(true);
     //  Nach dem Griff eines Diagramm-Zugs gehen Zug und Loslassen an die Ansicht; ohne Knopf stellte Qt sie nie zu.
     setAcceptedMouseButtons(Qt::LeftButton);
@@ -1100,7 +1104,17 @@ bool MarkdownViewport::childMouseEventFilter(QQuickItem* item, QEvent* e) {
     }
 }
 
-MarkdownViewport::~MarkdownViewport() { setTextItem(nullptr); }
+MarkdownViewport::~MarkdownViewport() {
+    m_malStopp->store(true);
+    m_malPool.waitForDone();
+    setTextItem(nullptr);
+}
+
+QVariantMap MarkdownViewport::diagrammStand() const {
+    return {{QStringLiteral("gemalt"), m_mal.gemalt}, {QStringLiteral("laufend"), int(m_mal.laeuft.size())},
+            {QStringLiteral("malMs"), m_mal.malNs / 1e6}, {QStringLiteral("texturen"), m_mal.texturen},
+            {QStringLiteral("texturBytes"), m_mal.texturBytes}, {QStringLiteral("unscharf"), m_mal.unscharf}};
+}
 
 void MarkdownViewport::setView(MarkdownView* v) {
     if (v == m_view) return;
@@ -1555,13 +1569,86 @@ namespace {
 // Wurzel der eigenen Zeichnung: Flaechen unten, darueber je Block ein Teil, der bleibt, solange der Block im Bereich
 // liegt. Transformknoten statt schlichter: Qts Software-Renderer kennt nur deren Lage, neue Kinder eines schlichten
 // zeichnete er ohne die Lage der Ansicht. Die Bildtexturen bleiben bis zum naechsten Dokument.
-// Diagramme werden in der sichtbaren Groesse gemalt; aendert sie sich Bild fuer Bild (Teiler), bleibt das alte Bild
-// skaliert stehen und wird erst gemalt, wenn zwei Bilder dieselbe Groesse wollen.
+// Diagramme malt ein eigener Faden in der sichtbaren Groesse; bis das Bild kommt, steht das alte verschoben bzw.
+// skaliert. Eine neue Groesse (Teiler) wird erst gemalt, wenn zwei Bilder sie wollen. Die Texturen gehen mit ihrem Teil.
+constexpr int kDiagrammRuheMs = 50;   // drei Bilder ohne neue Groesse gelten als Ruhe
+
+constexpr int kDiagrammKachel = 512;   // Geraetezeilen je Kachel eines hohen Diagramms
+
+struct DiagrammTextur {
+    QSGTexture* tex = nullptr;
+    MarkdownViewport::Malung abbild;   // ohne Bild
+    size_t basis = 0;                  // Schluessel des Diagramms; bei Kacheln ist der eigene ein anderer
+    int bau = 0;                       // Bau des Teils, der sie zuletzt wollte: aeltere Kacheln liegen ausserhalb
+    int block = -1;
+    bool scharf = false;
+    bool gekachelt = false;
+};
+struct DiagrammAuftrag {
+    size_t schluessel;
+    int diagramm;
+    QSize px;
+    QRect band;
+    md::DiagrammSicht sicht;
+    qreal grund;
+};
 struct DiagrammStand {
-    QHash<QString, QSize> wunsch;
-    QHash<QString, int> gemalt;   // `DiagrammSicht::stand` der Textur
+    QHash<size_t, DiagrammTextur> texturen;
+    QHash<size_t, QSize> wunsch;
+    QHash<size_t, qint64> wechsel;   // letzte Groessenaenderung, ms
+    QHash<size_t, int> bau;          // je Diagramm: wie oft sein Teil gebaut wurde
     QList<int> spaeter;   // Bloecke, die nach der Ruhe neu gebaut werden
-    const QHash<int, md::DiagrammSicht>* sichten = nullptr;   // nur waehrend updatePaintNode, der GUI-Faden steht
+    QList<DiagrammAuftrag> auftraege;
+    size_t zuletzt = 0;   // Schluessel des Diagramms im zuletzt gebauten Teil
+    //  Formelbilder je Name und Massstab; fallen mit dem letzten Teil, der sie zeigt (sonst +6-8 MB beim Rollen).
+    QHash<QString, QSGTexture*> formeln;
+    QStringList formelnZuletzt;
+    qreal von = 0, bis = -1;   // gebauter Bereich, Ansichtslage
+    //  Nur waehrend updatePaintNode, der GUI-Faden steht.
+    const QHash<int, md::DiagrammSicht>* sichten = nullptr;
+    MarkdownViewport::MalStand* mal = nullptr;
+};
+
+class DiagrammMalen : public QRunnable {
+public:
+    DiagrammMalen(QObject* owner, md::DiagrammBild d, mmd::Farben f, bool geschwungen, DiagrammAuftrag a,
+                  std::shared_ptr<std::atomic<bool>> stopp,
+                  std::function<void(size_t, int, MarkdownViewport::Malung, qint64)> back)
+        : m_owner(owner), m_d(std::move(d)), m_f(f), m_geschwungen(geschwungen), m_a(a), m_stopp(std::move(stopp)),
+          m_back(std::move(back)) {
+        setAutoDelete(true);
+    }
+    void run() override {
+        if (m_stopp->load()) return;
+        QElapsedTimer uhr;
+        uhr.start();
+        MarkdownViewport::Malung m;
+        //  Deckend (RGB32): der Software-Renderer kopiert es ohne Mischen.
+        m.bild = QImage(m_a.band.size(), QImage::Format_RGB32);
+        m.bild.fill(m_f.grund);
+        QPainter p(&m.bild);
+        md::maleDiagramm(p, m_f, m_geschwungen, m_d, QRectF(-m_a.band.topLeft(), QSizeF(m_a.px)), &m_a.sicht, m_a.grund);
+        p.end();
+        md::DiagrammSicht s = m_a.sicht;
+        m.m = md::diagrammBegrenzen(m_d, QSizeF(m_a.px), m_a.grund, s);
+        m.ursprung = s.mitte - QPointF(m_a.px.width(), m_a.px.height()) / (2 * m.m);
+        m.px = m_a.px;
+        m.band = m_a.band;
+        m.stand = m_a.sicht.stand;
+        const qint64 ns = uhr.nsecsElapsed();
+        QMetaObject::invokeMethod(m_owner, [back = m_back, k = m_a.schluessel, i = m_a.diagramm, m = std::move(m), ns]() mutable {
+            back(k, i, std::move(m), ns);
+        }, Qt::QueuedConnection);
+    }
+
+private:
+    QObject* m_owner;
+    md::DiagrammBild m_d;
+    mmd::Farben m_f;
+    bool m_geschwungen;
+    DiagrammAuftrag m_a;
+    std::shared_ptr<std::atomic<bool>> m_stopp;
+    std::function<void(size_t, int, MarkdownViewport::Malung, qint64)> m_back;
 };
 
 class Zeichnung : public QSGTransformNode {
@@ -1570,7 +1657,11 @@ public:
         appendChildNode(flaechen);
         appendChildNode(text);
     }
-    ~Zeichnung() override { qDeleteAll(bilder); }
+    ~Zeichnung() override {
+        qDeleteAll(bilder);
+        for (const DiagrammTextur& t : std::as_const(diagramme.texturen)) delete t.tex;
+        qDeleteAll(diagramme.formeln);
+    }
     struct Teil {
         QSGTransformNode* knoten;
         int von, bis, erste, anzahl;   // Markierung und Zeilenausschnitt, mit denen er gebaut ist
@@ -1578,6 +1669,8 @@ public:
         quint64 lage;
         QPointF gebaut, lagePos;       // Lage beim Bau und jetzt: ein Teiler-Schritt verschiebt nur
         QList<qreal> zeilen;           // Umbruch beim Bau, siehe `zeilenLage`
+        size_t diagramm = 0;           // Schluessel seiner Diagrammtextur
+        QStringList formeln;           // Schluessel seiner Formeltexturen
     };
     QSGTransformNode* flaechen = new QSGTransformNode;
     QSGTransformNode* text = new QSGTransformNode;
@@ -1710,34 +1803,108 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
         if (lage.isEmpty()) return;
         const qreal dpr = win->effectiveDevicePixelRatio();
         const QSize px(qMax(1, qCeil(lage.width() * dpr - 0.01)), qMax(1, qCeil(lage.height() * dpr - 0.01)));
-        QSGTexture*& tex = bilder[bf.name()];
-        QSize& wunsch = ds.wunsch[bf.name()];
-        const md::DiagrammSicht sicht = ds.sichten ? ds.sichten->value(int(dg - rdoc.diagramme.constData()))
-                                                   : md::DiagrammSicht{};
-        int& gemalt = ds.gemalt[bf.name()];
-        //  Ein Zoom malt sofort, auch wenn er den Kasten vergroessert; nur Teilerschritte warten auf Ruhe.
-        if (!tex || gemalt != sicht.stand || (tex->textureSize() != px && wunsch == px)) {
-            //  Deckend (RGB32): der Software-Renderer kopiert es ohne Mischen.
-            QImage img(px, QImage::Format_RGB32);
-            img.fill(rdoc.diagrammFarben.grund);
-            QPainter p(&img);
-            md::maleDiagramm(p, rdoc, *dg, QRectF(0, 0, px.width(), px.height()), &sicht,
-                             md::diagrammGrund(bf, px.width()));
-            p.end();
-            gemalt = sicht.stand;
-            delete tex;
-            tex = win->createTextureFromImage(img);
-        } else if (tex->textureSize() != px) {
-            ds.spaeter.append(block.blockNumber());
-        }
+        const int index = int(dg - rdoc.diagramme.constData());
+        const size_t basis = qHashMulti(dg->schluessel, index);
+        ds.zuletzt = basis;
+        const int bau = ++ds.bau[basis];
+        const md::DiagrammSicht sicht = ds.sichten ? ds.sichten->value(index) : md::DiagrammSicht{};
+        const qreal grund = md::diagrammGrund(bf, px.width());
+        const QPointF ecke(lage.x(), pos.y() + z.y() + z.ascent() - lage.height());
+        QSize& wunsch = ds.wunsch[basis];
+        //  Zoom, Zug, das erste Bild und eine einzelne neue Groesse (fertiges Layout) sofort; folgen Groessen dicht
+        //  aufeinander (Teiler), erst wenn zwei Bilder dieselbe wollen.
+        const qint64 jetzt = QDateTime::currentMSecsSinceEpoch();
+        qint64& wechsel = ds.wechsel[basis];
+        const bool ruhig = wunsch == px || jetzt - wechsel > kDiagrammRuheMs;
+        if (wunsch != px) wechsel = jetzt;
         wunsch = px;
+        md::DiagrammSicht s = sicht;
+        const qreal m = md::diagrammBegrenzen(*dg, QSizeF(px), grund, s);
+        const QPointF ursprung = s.mitte - QPointF(px.width(), px.height()) / (2 * m);
+        //  Hoeher als der gebaute Bereich: Kacheln, nur die im Bereich; ein Bereichswechsel malt nur die neuen.
+        const int letzte = (px.height() - 1) / kDiagrammKachel;
+        const bool gekachelt = ds.bis > ds.von && px.height() > (ds.bis - ds.von) * dpr;
+        const int k0 = gekachelt ? std::clamp(int(std::floor((ds.von - ecke.y()) * dpr / kDiagrammKachel)), 0, letzte) : 0;
+        const int k1 = gekachelt
+            ? std::clamp(int(std::floor(((ds.bis - ecke.y()) * dpr - 1) / kDiagrammKachel)), k0, letzte) : 0;
+        for (int k = k0; k <= k1; ++k) {
+            const QRect band = gekachelt
+                ? QRect(0, k * kDiagrammKachel, px.width(), qMin(kDiagrammKachel, px.height() - k * kDiagrammKachel))
+                : QRect(QPoint(), px);
+            const size_t schluessel = gekachelt ? qHashMulti(basis, k) : basis;
+            DiagrammTextur& t = ds.texturen[schluessel];
+            t.basis = basis;
+            t.bau = bau;
+            t.block = block.blockNumber();
+            t.gekachelt = gekachelt;
+            if (const auto f = ds.mal->fertig.find(schluessel); f != ds.mal->fertig.end()) {
+                delete t.tex;
+                t.tex = win->createTextureFromImage(f->bild);
+                t.abbild = std::move(*f);
+                t.abbild.bild = QImage();
+                ds.mal->fertig.erase(f);
+            }
+            t.scharf = t.tex && t.abbild.px == px && t.abbild.stand == sicht.stand && t.abbild.band == band;
+            if (!t.scharf && !ds.mal->laeuft.contains(schluessel)) {
+                if (!t.tex || t.abbild.stand != sicht.stand || ruhig) {
+                    ds.auftraege.append({schluessel, index, px, band, sicht, grund});
+                    ds.mal->laeuft.insert(schluessel);
+                } else {
+                    ds.spaeter.append(block.blockNumber());
+                }
+            }
+            if (t.scharf) {
+                //  In Geraetepixeln so gross wie die Flaeche: ohne Skalierung nimmt der Software-Renderer den Kopierweg.
+                QSGImageNode* n = win->createImageNode();
+                n->setTexture(t.tex);
+                n->setFiltering(QSGTexture::Nearest);
+                n->setRect(QRectF(ecke + QPointF(band.topLeft()) / dpr, QSizeF(band.size()) / dpr));
+                wurzel->appendChildNode(n);
+                continue;
+            }
+            //  Das alte Bild auf die neue Sicht abgebildet: Texturpunkt = a0 + Kastenpunkt * k (Geraetepixel).
+            QRectF q, quelle;
+            if (t.tex) {
+                const qreal f = t.abbild.m / m;
+                const QPointF a0 = (ursprung - t.abbild.ursprung) * t.abbild.m - QPointF(t.abbild.band.topLeft());
+                q = QRectF(-a0 / f, QSizeF(t.abbild.band.size()) / f) & QRectF(band);
+                quelle = QRectF(a0 + q.topLeft() * f, q.size() * f);
+            }
+            if (q.width() < band.width() - 0.5 || q.height() < band.height() - 0.5) {
+                QSGRectangleNode* r = win->createRectangleNode();
+                r->setRect(QRectF(ecke + QPointF(band.topLeft()) / dpr, QSizeF(band.size()) / dpr));
+                r->setColor(rdoc.diagrammFarben.grund);
+                wurzel->appendChildNode(r);
+            }
+            if (q.isEmpty()) continue;
+            QSGImageNode* n = win->createImageNode();
+            n->setTexture(t.tex);
+            n->setSourceRect(quelle);
+            n->setFiltering(QSGTexture::Linear);
+            n->setRect(QRectF(ecke + q.topLeft() / dpr, q.size() / dpr));
+            wurzel->appendChildNode(n);
+        }
+        return;
+    }
+    if (const md::FormelBild* fb = md::formelZu(rdoc, bf.name())) {
+        const int rel = frag.position() - blockPos;
+        const QTextLine z = tl->lineForTextPosition(rel);
+        if (!z.isValid() || fb->groesse.isEmpty()) return;
+        const qreal a = z.cursorToX(rel), e = z.cursorToX(rel + 1);
+        const qreal s = std::abs(e - a) / fb->groesse.width();
+        if (s <= 0) return;
+        //  Je Massstab ein Bild in Geraetepixeln: Kopie ohne Skalierung, so scharf wie der Text daneben.
+        const qreal dpr = win->effectiveDevicePixelRatio();
+        const QString schluessel = bf.name() + u'@' + QString::number(s * dpr, 'g', 6);
+        QSGTexture*& tex = ds.formeln[schluessel];
+        if (!tex) tex = win->createTextureFromImage(md::formelBild(*fb, s * dpr), QQuickWindow::TextureHasAlphaChannel);
+        ds.formelnZuletzt.append(schluessel);
+        const auto raster = [dpr](qreal v) { return std::round(v * dpr) / dpr; };
         QSGImageNode* n = win->createImageNode();
         n->setTexture(tex);
-        //  Bild in Geraetepixeln so gross wie die Flaeche: ohne Skalierung nimmt der Software-Renderer den Kopierweg.
-        const bool passt = tex->textureSize() == px;
-        n->setFiltering(passt ? QSGTexture::Nearest : QSGTexture::Linear);
-        const QSizeF g = passt ? QSizeF(px) / dpr : lage.size();
-        n->setRect(QRectF(QPointF(lage.x(), pos.y() + z.y() + z.ascent() - lage.height()), g));
+        n->setFiltering(QSGTexture::Nearest);
+        n->setRect(QRectF(raster(pos.x() + qMin(a, e)), raster(pos.y() + z.y() + z.ascent() - fb->oben * s),
+                          tex->textureSize().width() / dpr, tex->textureSize().height() / dpr));
         wurzel->appendChildNode(n);
         return;
     }
@@ -1867,7 +2034,11 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         if (w->revision != m_revision) {
             qDeleteAll(w->bilder);
             w->bilder.clear();
-            w->diagramme = {};
+            //  Formelnamen zaehlen je Dokument neu.
+            qDeleteAll(w->diagramme.formeln);
+            w->diagramme.formeln.clear();
+            //  Diagrammtexturen haengen am Inhalt, nicht am Dokument: was das neue zeigt, bleibt.
+            w->diagramme.spaeter.clear();
         }
         for (auto it = w->teile.begin(); it != w->teile.end(); ++it) w->weg(it);
         w->teile.clear();
@@ -1886,6 +2057,14 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->flaechen->appendChildNode(n);
     }
     w->diagramme.sichten = &m_view->diagrammSichten();
+    w->diagramme.mal = &m_mal;
+    //  Neuer Bereich: Diagramme, von denen nur ein Teil gemalt ist, bauen neu und malen den Teil des neuen Bereichs.
+    if (w->diagramme.von != m_von || w->diagramme.bis != m_bis) {
+        for (const DiagrammTextur& t : std::as_const(w->diagramme.texturen))
+            if (t.gekachelt && t.block >= 0 && !m_neu.contains(t.block)) m_neu << t.block;
+        w->diagramme.von = m_von;
+        w->diagramme.bis = m_bis;
+    }
     const qreal bereich = m_bis - m_von;
     //  Erst die sichtbare Hoehe, dann der Vorlauf nach Abstand, je Bild nur ein paar ms: drei Hoehen auf einmal
     //  formten nach Sprung oder Wechsel ueber 100 ms in einem Bild.
@@ -1955,11 +2134,14 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         }
         da.insert(s.nummer);
         if (gebaut) w->weg(it);
+        w->diagramme.zuletzt = 0;
+        w->diagramme.formelnZuletzt.clear();
         QSGTransformNode* k = teil(window(), w->bilder, w->diagramme, *doc, s.block, tl, s.pos, von, bis, erste, anzahl, m_selFarbe,
                                    m_renderType);
         w->text->appendChildNode(k);
         if (zeilen.isEmpty()) zeilen = zeilenLage(*tl, erste, anzahl);
-        w->teile.insert(s.nummer, {k, von, bis, erste, anzahl, tl, s.lage, s.pos, s.pos, std::move(zeilen)});
+        w->teile.insert(s.nummer, {k, von, bis, erste, anzahl, tl, s.lage, s.pos, s.pos, std::move(zeilen),
+                                   w->diagramme.zuletzt, std::exchange(w->diagramme.formelnZuletzt, {})});
     }
     for (auto it = w->teile.begin(); it != w->teile.end();) {
         if (da.contains(it.key())) {
@@ -1970,11 +2152,59 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         it = w->teile.erase(it);
     }
     m_neu = std::move(spaeter);
+    //  Texturen und fertige Bilder ohne gezeigten Teil fallen: beim Rollen durch viele Diagramme blieb sonst jedes.
+    QSet<size_t> gezeigt;
+    for (const Zeichnung::Teil& t : std::as_const(w->teile))
+        if (t.diagramm) gezeigt.insert(t.diagramm);
+    m_mal.texturen = 0;
+    m_mal.texturBytes = 0;
+    m_mal.unscharf = 0;
+    for (auto it = w->diagramme.texturen.begin(); it != w->diagramme.texturen.end();) {
+        if (!gezeigt.contains(it->basis) || it->bau != w->diagramme.bau.value(it->basis)) {
+            delete it->tex;
+            it = w->diagramme.texturen.erase(it);
+            continue;
+        }
+        if (it->tex) {
+            ++m_mal.texturen;
+            m_mal.texturBytes += qint64(it->abbild.band.width()) * it->abbild.band.height() * 4;
+        }
+        m_mal.unscharf += !it->scharf;
+        ++it;
+    }
+    m_mal.fertig.removeIf([&](const auto& e) { return !w->diagramme.texturen.contains(e.key()); });
+    QSet<QString> formelnGezeigt;
+    for (const Zeichnung::Teil& t : std::as_const(w->teile))
+        for (const QString& f : t.formeln) formelnGezeigt.insert(f);
+    for (auto it = w->diagramme.formeln.begin(); it != w->diagramme.formeln.end();) {
+        if (formelnGezeigt.contains(it.key())) {
+            ++it;
+            continue;
+        }
+        delete it.value();
+        it = w->diagramme.formeln.erase(it);
+    }
+    w->diagramme.wunsch.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
+    w->diagramme.wechsel.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
+    w->diagramme.bau.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
+    for (const DiagrammAuftrag& a : std::exchange(w->diagramme.auftraege, {})) {
+        m_malPool.start(new DiagrammMalen(this, doc->diagramme[a.diagramm], doc->diagrammFarben, doc->diagrammeGeschwungen, a,
+                                          m_malStopp, [this](size_t k, int i, Malung m, qint64 ns) {
+            m_mal.laeuft.remove(k);
+            ++m_mal.gemalt;
+            m_mal.malNs += ns;
+            const md::RenderedDocument* d = m_view ? m_view->shownDocument() : nullptr;
+            if (!d || i >= d->diagramme.size()) return;
+            m_mal.fertig.insert(k, std::move(m));
+            m_neu << d->diagramme[i].block.blockNumber();
+            update();
+        }));
+    }
     //  Aus dem Renderfaden nur ueber die Schlange: update() gehoert dem GUI-Faden.
     if (offen) QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
     if (!w->diagramme.spaeter.isEmpty()) {
         QMetaObject::invokeMethod(this, [this, bloecke = std::exchange(w->diagramme.spaeter, {})] {
-            QTimer::singleShot(150, this, [this, bloecke] {
+            QTimer::singleShot(kDiagrammRuheMs, this, [this, bloecke] {
                 m_neu.append(bloecke);
                 update();
             });

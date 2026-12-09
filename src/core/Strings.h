@@ -254,6 +254,12 @@ enum class StringKey {
     SettingsGenActiveBackend,
     SettingsGenSoftwareWarning,
     SettingsGenSoftwareHint,
+    SettingsGenFrameRate,         // Einstellungen: Bildrate der Animationen (Software-Backend)
+    SettingsGenFrameRateHint,
+    SettingsGenFrameRateAuto,
+    SettingsGenFrameRateMax,
+    SettingsGenFrameRateNow,
+    SettingsGenFrameRateGpu,
     SettingsGenVideoInternal,
     SettingsGenVideoExternal,
     SettingsGenSaveClose,

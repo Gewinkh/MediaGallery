@@ -686,9 +686,18 @@ reference source file that MediaGallery's code follows:
 | `src/audio/MkvAudioExtract.cpp` | **Ogg CRC**, polynomial `0x04C11DB7` unreflected, for Ogg pages | polynomial defined by the Ogg format |
 | `src/editor/MarkdownParser.cpp` | **Markdown block and inline structure**: containers, lists, code spans, links, and the delimiter algorithm for emphasis ("process emphasis") | CommonMark Spec, John MacFarlane and contributors, https://spec.commonmark.org/ |
 | `src/editor/MarkdownParser.cpp` | **Tables, task list items, strikethrough and extended autolinks** | GitHub Flavored Markdown Spec, GitHub, https://github.github.com/gfm/ |
+| `src/editor/TexFormel.cpp` | **TeX math typesetting rules**: the inter-atom spacing table and the Bin -> Ord rule, math styles, placement of super- and subscripts, fractions, radicals, limits and delimiters (`delimiterfactor` 901, `delimitershortfall` 5 pt), and the Computer Modern parameters used as ratios of the em (sup1 0.413, sup2 0.363, sub1 0.15, sub2 0.247, num1 0.677, num2 0.394, denom1 0.686, denom2 0.345, sub_drop 0.05) | Donald E. Knuth, *The TeXbook*, Addison-Wesley 1984, chapter 17-18 and Appendix G; the parameters of the Computer Modern fonts `cmsy10`/`cmex10` |
+| `src/editor/TexFormel.cpp` | **Command and environment names** of TeX, LaTeX and amsmath (`\frac`, `\sqrt`, `pmatrix`, `cases`, `aligned` …) as the input syntax; the **math alphanumeric code points** (U+1D400 block and its gaps in *Letterlike Symbols*) | TeX/LaTeX, the amsmath package (American Mathematical Society, LaTeX Project); The Unicode Standard |
+| `src/editor/MarkdownParser.cpp` | **`$…$` inline maths**: no space inside the edges, no digit after the closing `$` | Pandoc User's Guide, extension `tex_math_dollars` (John MacFarlane); tightened here so that the next `$` must close |
 
 Both CRC lookup tables are computed from the polynomial rather than stored, so no
 table was taken from any implementation.
+
+The TeX typesetter is written from the published rules: no code, font file or font
+outline of TeX, LaTeX, Computer Modern, KaTeX or MathJax is contained, and no maths
+font is bundled (the system's maths font is used, see `tex::matheFamilie`). The
+parameter values were written from knowledge of the TeXbook, not copied from a
+file in this environment; see [Needs verification](#needs-verification).
 
 The Markdown reader is written from the two specifications' prose. No code from a
 Markdown implementation (cmark, cmark-gfm, md4c or others) is contained. Qt GUI
@@ -794,6 +803,11 @@ answered, because answering them requires information outside this repository:
    and SBOM for 6.12 have not been checked against them.
 
 ---
+10. **TeX parameters in `src/editor/TexFormel.cpp`.** The em ratios (sup1 0.413 …)
+   and the spacing table are given as published in *The TeXbook* Appendix G and the
+   `cmsy10` parameters, written from knowledge; no copy of the book or the font
+   metric files was at hand to check the digits. Whether numeric parameters of a
+   font family carry any obligation was not assessed (compare item 1).
 
 ## Note
 

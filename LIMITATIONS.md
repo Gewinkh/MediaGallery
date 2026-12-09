@@ -31,6 +31,13 @@ and the system would pick the default among them at random.
 The other way round, on macOS *Open With* also lists the app for image, video and
 text formats it cannot show (for example `.psd`); opening one shows only its folder.
 
+**The frame rate setting works only in software mode.**
+Why: with OpenGL or Vulkan the graphics driver paces the frames to the screen, and
+the app has no way yet to draw fewer frames there. A screen reports only its current
+refresh rate, so "(max)" marks that one, not the highest mode the monitor could switch to.
+Workaround: to save power on a fast screen with the graphics card, lower the
+monitor's refresh rate in the system settings.
+
 **On Linux, videos are decoded by the processor, not the graphics card.**
 Why: on laptops with two graphics chips the graphics card's decoder could hang
 and freeze the app. It uses about as much battery; a 4K video takes most of one
@@ -579,19 +586,46 @@ Why: the whole document has to be laid out before the text view can show it. Tha
 **Very large Markdown files use memory while open, and some stays after closing.**
 Why: Qt keeps shaping data for every laid-out paragraph while the file is open, and the graphics layer keeps its buffers for reuse. A 750 KB file needs about 50 MB while open and about 70 MB after scrolling through part of it; after closing, about 40 MB stay until the app is closed. Opening it again does not add more.
 
+**Formulas know the common part of TeX, not all of LaTeX.**
+Why: they are set by the app's own TeX typesetter (no browser, no KaTeX).
+Fractions, roots, sub- and superscripts, sums and integrals with limits,
+Greek letters and about 200 symbols, growing brackets, matrices, `cases` and
+`aligned`, accents and `\text` work; own macros (`\newcommand`), equation
+numbers (`\tag`), colours (`\color` is ignored), `\substack` and other
+packages do not. An unknown command is shown as its name in plain text, the
+rest of the formula is still drawn. `$` counts as a formula only when the next
+`$` closes it with no space inside the edges and no digit after it, so
+`$5 and $10` stays text; a literal dollar inside a formula is `\$`. With no
+maths font installed (one of STIX Two Math, Latin Modern Math, Cambria Math,
+Noto Sans Math and a few others) letters are set in the text font's italics. While the split-screen
+divider moves, a paragraph that contains a formula keeps its old line breaks
+and re-wraps when the divider stops. Copying the text of a formula from the
+exported PDF gives maths letters (𝑎, 𝑏), not plain ones.
+
 **Quotes appear as a shaded box, not with a bar on the left.**
 Why: the text view the app uses cannot draw a single edge of a box, and a box
 with a border makes it crash. For the same reason table headers are bold but
 not shaded, and rows have no alternating colour.
 
-**Formulas are not drawn, and of Mermaid only flowcharts.** A `<progress>` bar is a tinted strip at text height, not a rounded control.
-Why: `$…$` maths and each Mermaid diagram type need their own renderer; so far
-only flowcharts (`flowchart` / `graph`) have one. Formulas stay as written,
-other diagrams (sequence, class, state, Gantt, pie, …) and flowcharts with a
-mistake appear as a code block. Styling lines (`classDef`, `style`, `class`,
-`linkStyle`) and clickable nodes are ignored; a subgraph's own `direction` is
-ignored too. A flowchart with more than 2,000 boxes or 4,000 arrows stays a
-code block.
+**Of Mermaid only flowcharts, sequence, state, git and mindmap diagrams are drawn.** A `<progress>` bar is a tinted strip at text height, not a rounded control.
+Why: each Mermaid diagram type needs its own renderer; so far
+only flowcharts (`flowchart` / `graph`), sequence diagrams
+(`sequenceDiagram`), state diagrams (`stateDiagram`), git graphs (`gitGraph`)
+and mindmaps (`mindmap`) have one. Other diagrams (class, Gantt, pie, …) and diagrams with a mistake appear as a code block.
+Styling lines (`classDef`, `style`, `class`, `linkStyle`) and clickable nodes
+are ignored; a subgraph's own `direction` is ignored too. In sequence diagrams
+participant groups (`box`), `create`/`destroy` and participant types
+(`participant A@{…}`) make the diagram a code block; the colour of a
+`rect rgb(…)` area is replaced by the editor's accent tint, and message texts
+wrap at about 200 px instead of staying on one line. In state diagrams a note
+sits before or after its state in the flow instead of beside it, concurrent
+regions (`--`) are not separated by a dashed line, and an arrow label can lie
+across another arrow in densely connected diagrams. Git graph commits without an
+`id:` have no label (Mermaid shows a random hash there), the theme and branch
+colours of the `%%{init}%%` or front-matter configuration are not used, and a
+`msg:` is not shown. Mindmap icons (`::icon(…)`) and classes are ignored, and
+the map grows to two sides instead of Mermaid's free radial arrangement. A diagram with more than
+2,000 boxes or participants or 4,000 arrows or messages stays a code block.
 
 **A wide Mermaid diagram shows only a part, and its first appearance takes a moment.**
 Why: a diagram wider than the text shrinks to at most three quarters of its size

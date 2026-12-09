@@ -1,4 +1,5 @@
 #include "app/AppController.h"
+#include "app/FrameClock.h"
 #include "app/PaneController.h"
 #include "app/PaneListModel.h"
 #include "app/StartTarget.h"
@@ -64,6 +65,7 @@ AppController::AppController(ISettings& settings, QObject* parent)
     connect(&as, &AppSettings::tileArrangementChanged, this, &AppController::tileArrangementChanged);
     connect(&as, &AppSettings::markdownTablesChanged, this, &AppController::markdownTablesChanged);
     connect(&as, &AppSettings::markdownDiagramsChanged, this, &AppController::markdownDiagramsChanged);
+    connect(&FrameClock::instance(), &FrameClock::changed, this, &AppController::frameRateChanged);
     connect(&as, &AppSettings::autoSaveSettingsChanged, this, &AppController::autoSaveChanged);
 
     m_panesModel = new PaneListModel(m_panes, this);
@@ -1477,6 +1479,23 @@ bool AppController::markdownDiagramsCurved() const { return AppSettings::instanc
 void AppController::setMarkdownDiagramsCurved(bool curved) {
     AppSettings::instance().setMarkdownDiagramsCurved(curved);
     m_settings.sync();
+}
+
+int AppController::frameRate() const { return FrameClock::instance().wanted(); }
+int AppController::frameRateScreen() const { return FrameClock::instance().screenHz(); }
+int AppController::frameRateEffective() const { return FrameClock::instance().effectiveHz(); }
+bool AppController::frameRateApplies() const { return FrameClock::instance().applies(); }
+
+QVariantList AppController::frameRateStops() const {
+    QVariantList l;
+    for (int hz : FrameClock::stufen(FrameClock::instance().screenHz())) l.append(hz);
+    return l;
+}
+
+void AppController::setFrameRate(int hz) {
+    AppSettings::instance().setFrameRate(hz);
+    m_settings.sync();
+    FrameClock::instance().setWanted(hz);
 }
 
 void AppController::setManualAreaWidth(int w) {

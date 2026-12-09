@@ -39,6 +39,7 @@
 #include "tags/JsonStorage.h"
 #include "tags/TagManager.h"
 #include "app/AppController.h"
+#include "app/FrameClock.h"
 #include "app/DesktopEntry.h"
 #include "app/StartTarget.h"
 #include "tags/TagController.h"
@@ -335,6 +336,8 @@ int main(int argc, char* argv[]) {
         return -1;
 
     if (auto* w = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+        FrameClock::instance().setWanted(settings.frameRate());
+        FrameClock::instance().attach(w);
 #if defined(Q_OS_LINUX)
         // Render-Faden mit aktuellem Kontext: welcher Treiber zeichnet wirklich? Grundlage der Mesa-Weiche beim naechsten Start.
         QObject::connect(w, &QQuickWindow::sceneGraphInitialized, w, [w] {

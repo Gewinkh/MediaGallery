@@ -178,6 +178,8 @@ add_library(mg_lib STATIC
     src/app/PaneListModel.h
     src/app/QmlTypes.cpp
     src/app/QmlTypes.h
+    src/app/FrameClock.cpp
+    src/app/FrameClock.h
     src/app/StartTarget.cpp
     src/app/StartTarget.h
     src/app/TransliterationController.cpp
@@ -284,6 +286,8 @@ add_library(mg_lib STATIC
     src/editor/MarkdownRender.h
     src/editor/MermaidDiagramm.cpp
     src/editor/MermaidDiagramm.h
+    src/editor/TexFormel.cpp
+    src/editor/TexFormel.h
     src/editor/MarkdownView.cpp
     src/editor/MarkdownView.h
     src/editor/MarkdownToc.cpp

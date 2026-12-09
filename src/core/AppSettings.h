@@ -132,6 +132,8 @@ public:
     void setMarkdownTablesFull(bool v);
     bool markdownDiagramsCurved() const;  // Diagramm-Kanten geschwungen statt rechtwinklig
     void setMarkdownDiagramsCurved(bool v);
+    int  frameRate() const;  // Bildrate in Hz, 0 = die des Schirms
+    void setFrameRate(int hz);
 
     bool optionsVisible() const override;
     void setOptionsVisible(bool v) override;

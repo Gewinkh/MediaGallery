@@ -150,13 +150,11 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **New**: **Markdown**: Mermaid flowcharts are now rendered as diagrams with shapes, labelled arrows and groups, using the editor's colours and sharp vector graphics when saving as PDF. Wide diagrams remain readable and can be dragged sideways. `Ctrl+wheel` zooms around the pointer. Other Mermaid diagram types still show their source code.
-- **New**: **Mermaid files**: `.mmd` files now open in the viewer, displaying diagrams vertically with headings. The source text supports Mermaid colours and folding, and PDF export uses vector graphics.
-- **Improvement**: **Markdown**: Mermaid diagrams now support two line styles: clean right angles or natural curves. Boxes, groups and labels have a calmer appearance. The table of contents now includes all six heading levels. Definition lists, `<progress>` bars and consecutive footnotes are now displayed correctly.
-- **Fix**: **Markdown**: Text selection over inline code is now clearly visible instead of being covered by the code background.
-- **Fix**: **Text editor**: The overview column of large files now responds across its entire height. Storage-file read-only hints are visible without covering status bar labels. Search counts update correctly after edits, and indent guides now have consistent thickness.
-- **Improvement**: **Split screen**: The first divider movement no longer stutters when a file is open over the gallery. The hidden gallery now rearranges only when shown again, halving the longest pause at the start of a drag.
-- **Improvement**: **Text editor**: Dragging the divider with two large raw-text files uses about 4 % less CPU. The wrap indicator in the line-number column is now assembled from pre-drawn pieces instead of being redrawn every frame.
+- **New**: **Markdown**: Mathematical formulas are now rendered in text, on separate lines and in dedicated code blocks. Supported features include fractions, roots, sums, integrals, matrices, cases, scalable brackets and Greek letters. Formulas are also preserved in *Save as PDF*.
+- **New**: **Settings**: *General ▸ Frame rate* now lets software rendering match the monitor's refresh rate for scrolling and zooming, reaching 144 FPS on a 144 Hz display instead of around 60. The default follows the screen containing the window. A slider offers common refresh rates up to the screen's maximum. On 60 Hz displays, CPU usage remains unchanged.
+- **Improvement**: **Markdown**: Mermaid diagrams are now rendered in the background, so zooming and dragging respond immediately. Diagrams outside the visible area release their memory, saving tens of MB in files with many or very tall diagrams.
+- **New**: **Markdown**: Mermaid now supports git graphs, mindmaps, state diagrams and sequence diagrams, including their respective elements and structures. All are also supported in `.mmd` files and both diagram line styles.
+- **Fix**: **Markdown**: Improved Mermaid diagram layout: upward-running lines are straight, incoming and outgoing arrows no longer merge into fork-like points, and arrow labels no longer overlap other lines. Bold and italic formatting in diagram labels is now rendered correctly.
 
 ---
 

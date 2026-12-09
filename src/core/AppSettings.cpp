@@ -700,6 +700,12 @@ void AppSettings::setMarkdownTablesFull(bool v) {
     m_settings.setValue("ui/markdownTablesFull", v);
     emit markdownTablesChanged();
 }
+int AppSettings::frameRate() const { return m_settings.value("ui/frameRate", 0).toInt(); }
+void AppSettings::setFrameRate(int hz) {
+    if (hz == frameRate()) return;
+    if (hz > 0) m_settings.setValue("ui/frameRate", hz);
+    else m_settings.remove("ui/frameRate");
+}
 bool AppSettings::markdownDiagramsCurved() const { return m_settings.value("ui/markdownDiagramsCurved", false).toBool(); }
 void AppSettings::setMarkdownDiagramsCurved(bool v) {
     if (v == markdownDiagramsCurved()) return;

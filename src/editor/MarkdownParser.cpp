@@ -88,6 +88,40 @@ bool fenceClose(QStringView l, const Fence& f) {
     return n >= f.len && isBlank(r.mid(n));
 }
 
+// Abgesetzte Formel `$$ ... $$` oder `\[ ... \]`, auch ueber mehrere Zeilen. Ohne Schluss keine Formel: sonst
+// verschluckte ein einzelnes `$$` im Text den Rest des Dokuments.
+bool matheBlock(const QStringList& lines, int i, int& ende, QString& inhalt) {
+    const QStringView l = lines[i];
+    const int ind = indentOf(l);
+    if (ind > 3 || ind >= l.size()) return false;
+    const QStringView r = l.mid(ind).trimmed();
+    const bool dollar = r.startsWith(u"$$");
+    if (!dollar && !r.startsWith(u"\\[")) return false;
+    const QStringView zu = dollar ? QStringView(u"$$") : QStringView(u"\\]");
+    const QStringView rest = r.mid(2);
+    if (rest.endsWith(zu) && rest.size() >= 2) {
+        inhalt = rest.chopped(2).trimmed().toString();
+        ende = i + 1;
+        return !inhalt.isEmpty();
+    }
+    if (!rest.trimmed().isEmpty() && rest.contains(zu)) return false;   // `$$a$$ text`: Inline-Formel im Absatz
+    QStringList body;
+    if (!rest.trimmed().isEmpty()) body << rest.toString();
+    for (int j = i + 1; j < lines.size(); ++j) {
+        const QStringView z = QStringView(lines[j]).trimmed();
+        if (z.isEmpty()) return false;   // Leerzeile: die Formel ist nicht geschlossen
+        if (z.endsWith(zu)) {
+            const QStringView vor = z.chopped(2);
+            if (!vor.trimmed().isEmpty()) body << vor.toString();
+            inhalt = body.join(QLatin1Char('\n')).trimmed();
+            ende = j + 1;
+            return !inhalt.isEmpty();
+        }
+        body << lines[j];
+    }
+    return false;
+}
+
 bool atxHeading(QStringView l, int& level, QString& text) {
     const int ind = indentOf(l);
     if (ind > 3) return false;
@@ -395,9 +429,10 @@ bool BlockParser::startsBlock(const QStringList& lines, int i) const {
     bool o;
     Marker m;
     QList<Align> al;
+    int ende;
     return fenceOpen(l, f) || atxHeading(l, lvl, s) || isRule(l) || isQuoteLine(l)
         || listMarker(l, m) || detailsOpen(l, o, s) || isDetailsClose(l) || isHtmlCommentStart(l)
-        || tableStart(lines, i, al);
+        || tableStart(lines, i, al) || matheBlock(lines, i, ende, s);
 }
 
 bool BlockParser::interruptsParagraph(const QStringList& lines, int i) const {
@@ -409,9 +444,10 @@ bool BlockParser::interruptsParagraph(const QStringList& lines, int i) const {
     int lvl;
     QString s;
     bool o;
+    int ende;
     return fenceOpen(l, f) || atxHeading(l, lvl, s) || isRule(l) || isQuoteLine(l)
         || detailsOpen(l, o, s) || isDetailsClose(l) || isHtmlCommentStart(l) || isBlockTagLine(l)
-        || tableStart(lines, i, al);
+        || tableStart(lines, i, al) || matheBlock(lines, i, ende, s);
 }
 
 // Eine faule Fortsetzungszeile (ohne `>` bzw. ohne Einrueckung) gehoert nur dann dazu, wenn davor ein Absatz steht -
@@ -471,6 +507,19 @@ QList<Block> BlockParser::parse(const QStringList& lines, int depth, bool* blank
             b.text = body.join(QLatin1Char('\n'));
             push(std::move(b));
             continue;
+        }
+        {
+            int ende = 0;
+            QString inhalt;
+            if (matheBlock(lines, i, ende, inhalt)) {
+                Block b;
+                b.kind = Block::Code;
+                b.info = QStringLiteral("math");
+                b.text = std::move(inhalt);
+                push(std::move(b));
+                i = ende;
+                continue;
+            }
         }
 
         int lvl = 0;
@@ -885,7 +934,7 @@ QString attrValue(QStringView tag, QStringView name) {
 }
 
 struct Tok {
-    enum K : quint8 { Text, Delim, Code, Break, Link, Image, Open, Close };
+    enum K : quint8 { Text, Delim, Code, Break, Link, Image, Open, Close, Math };
     K k = Text;
     QString text;
     QChar ch;
@@ -933,6 +982,7 @@ private:
     bool tryLink(int& p, bool image);
     bool tryAngle(int& p);
     bool tryAutolink(int& p);
+    bool tryMath(int& p);
     bool parseDest(int& q, QString& url);
     void processEmphasis();
     QList<Run> toRuns();
@@ -1278,6 +1328,51 @@ bool InlineParser::tryAutolink(int& p) {
     return true;
 }
 
+// `$..$` nach Pandoc (kein Leerzeichen innen an den Raendern, keine Ziffer hinter dem Schluss), strenger: das ERSTE
+// folgende `$` muss schliessen - sonst wurde "$5 und $10 ... $E$" eine Formel. `\\(..\\)`, `\\[..\\]` und `$$..$$` ohne diese Regeln; `\\[` und `$$` setzen abgesetzt.
+bool InlineParser::tryMath(int& p) {
+    const int n = m_s.size();
+    int innen = 0, ende = 0, zuLaenge = 0;
+    bool anzeige = false;
+    if (m_s[p] == u'\\') {
+        anzeige = m_s[p + 1] == u'[';
+        innen = p + 2;
+        ende = int(m_s.indexOf(anzeige ? QStringView(u"\\]") : QStringView(u"\\)"), innen));
+        zuLaenge = 2;
+    } else if (p + 1 < n && m_s[p + 1] == u'$') {
+        anzeige = true;
+        innen = p + 2;
+        ende = int(m_s.indexOf(u"$$", innen));
+        zuLaenge = 2;
+    } else {
+        innen = p + 1;
+        if (innen >= n || isSpace(m_s[innen])) return false;
+        ende = -1;
+        for (int q = innen; q < n; ++q) {
+            if (m_s[q] == u'\\') {
+                ++q;
+                continue;
+            }
+            if (m_s[q] != u'$') continue;
+            if (isSpace(m_s[q - 1]) || (q + 1 < n && m_s[q + 1].isDigit())) return false;
+            ende = q;
+            break;
+        }
+        zuLaenge = 1;
+    }
+    if (ende < 0 || ende <= innen) return false;
+    const QString tex = m_s.mid(innen, ende - innen).toString().replace(QLatin1Char('\n'), QLatin1Char(' '));
+    if (tex.trimmed().isEmpty()) return false;
+    flush();
+    Tok t;
+    t.k = Tok::Math;
+    t.text = tex;
+    t.count = anzeige ? 1 : 0;
+    m_toks.append(std::move(t));
+    p = ende + zuLaenge;
+    return true;
+}
+
 QList<Run> InlineParser::run() {
     const int n = m_s.size();
     int p = 0;
@@ -1285,6 +1380,7 @@ QList<Run> InlineParser::run() {
         const QChar c = m_s[p];
         switch (c.unicode()) {
         case u'\\':
+            if (p + 1 < n && (m_s[p + 1] == u'(' || m_s[p + 1] == u'[') && tryMath(p)) continue;
             if (p + 1 < n && isAsciiPunct(m_s[p + 1])) {
                 m_text += m_s[p + 1];
                 p += 2;
@@ -1324,6 +1420,11 @@ QList<Run> InlineParser::run() {
             p = e;
             continue;
         }
+        case u'$':
+            if (tryMath(p)) continue;
+            m_text += c;
+            ++p;
+            continue;
         case u'*':
         case u'_':
         case u'~': {
@@ -1531,6 +1632,9 @@ QList<Run> InlineParser::toRuns() {
         }
         case Tok::Image:
             out.append(Run{Run::Image, t.text, flags(), {}, t.src});
+            break;
+        case Tok::Math:
+            out.append(Run{Run::Math, t.text, flags(), {}, {}, t.count != 0});
             break;
         }
     }

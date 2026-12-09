@@ -94,6 +94,12 @@ class AppController : public QObject {
     Q_PROPERTY(int manualAreaWidth  READ manualAreaWidth  NOTIFY tileArrangementChanged)
     Q_PROPERTY(bool markdownTablesFull READ markdownTablesFull NOTIFY markdownTablesChanged)
     Q_PROPERTY(bool markdownDiagramsCurved READ markdownDiagramsCurved NOTIFY markdownDiagramsChanged)
+    // Bildrate (Einstellungen -> Allgemein): gewaehlt (0 = Schirm), Schirmrate, wirksam, Stufen, nur Software
+    Q_PROPERTY(int frameRate READ frameRate NOTIFY frameRateChanged)
+    Q_PROPERTY(int frameRateScreen READ frameRateScreen NOTIFY frameRateChanged)
+    Q_PROPERTY(int frameRateEffective READ frameRateEffective NOTIFY frameRateChanged)
+    Q_PROPERTY(QVariantList frameRateStops READ frameRateStops NOTIFY frameRateChanged)
+    Q_PROPERTY(bool frameRateApplies READ frameRateApplies NOTIFY frameRateChanged)
     // Dynamische Obergrenze der Kachelgröße = die tatsächlich darstellbare Galeriefläche; von der Shell über
     // `setTileSizeLimit` gemeldet, `setTileSize`/`zoomIn` klemmen dagegen.
     Q_PROPERTY(int maxTileWidth     READ maxTileWidth     NOTIFY tileSizeLimitChanged)
@@ -257,6 +263,12 @@ public:
     Q_INVOKABLE void setMarkdownTablesFull(bool full);
     bool markdownDiagramsCurved() const;
     Q_INVOKABLE void setMarkdownDiagramsCurved(bool curved);
+    int frameRate() const;
+    int frameRateScreen() const;
+    int frameRateEffective() const;
+    QVariantList frameRateStops() const;
+    bool frameRateApplies() const;
+    Q_INVOKABLE void setFrameRate(int hz);
     Q_INVOKABLE void setManualAreaWidth(int w);
     int  maxTileWidth()  const { return m_maxTileW; }
     int  maxTileHeight() const { return m_maxTileH; }
@@ -437,6 +449,7 @@ signals:
     void tileArrangementChanged();
     void markdownTablesChanged();
     void markdownDiagramsChanged();
+    void frameRateChanged();
     void tagsChanged();
     void categoriesChanged();
 

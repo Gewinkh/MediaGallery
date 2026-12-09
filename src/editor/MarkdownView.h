@@ -17,6 +17,7 @@
 #include <vector>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QImage>
 #include <QQuickItem>
 // Vollstaendig einbinden: ein Zeiger in einem Q_PROPERTY verlangt den fertigen Typ.
 #include <QQuickTextDocument>
@@ -334,6 +335,29 @@ public:
     Q_INVOKABLE bool diagrammRad(QPointF p, qreal stufen, qreal dx, qreal dy);
     //  Laesst sich das Diagramm unter `p` ziehen? Fuer den Zeiger.
     Q_INVOKABLE bool diagrammZiehbar(QPointF p) const;
+    //  Fuer Pruefstaende: gemalt, laufend, Malzeit, Texturen samt Bytes und gezeigte Diagramme ohne passendes Bild.
+    Q_INVOKABLE QVariantMap diagrammStand() const;
+
+    //  Ein im Maler-Faden gemaltes Diagramm und die Abbildung Diagramm -> Bildpunkt: ein veraltetes Bild bleibt damit
+    //  bis zum neuen verschoben bzw. skaliert stehen.
+    struct Malung {
+        QImage bild;
+        QSize px;           // ganzer Kasten
+        QRect band;         // gemalter Teil des Kastens: bei hohen Diagrammen nur der gebaute Bereich
+        int stand = -1;
+        qreal m = 1;        // Geraetepixel je Diagrammeinheit
+        QPointF ursprung;   // Diagrammpunkt in der linken oberen Ecke
+    };
+    //  Stand, den die Zeichnung im Renderfaden liest; der GUI-Faden steht dann.
+    struct MalStand {
+        QHash<size_t, Malung> fertig;   // nach Schluessel, bis die Zeichnung es als Textur nimmt
+        QSet<size_t> laeuft;
+        int gemalt = 0;
+        qint64 malNs = 0;
+        int texturen = 0;
+        qint64 texturBytes = 0;
+        int unscharf = 0;
+    };
 
 signals:
     void viewChanged();
@@ -422,6 +446,10 @@ private:
     bool m_zug = false;
     QElapsedTimer m_doppel;
     QList<int> m_neu;             // Bloecke, deren gebauter Teil nicht mehr taugt; leer bis zum ersten Haken
+
+    QThreadPool m_malPool;
+    std::shared_ptr<std::atomic<bool>> m_malStopp = std::make_shared<std::atomic<bool>>(false);
+    MalStand m_mal;
 
     int m_ziehDiagramm = -1;
     QRectF m_ziehKasten;

@@ -220,11 +220,12 @@ static const QLatin1StringView k_kw_yaml[] = {
 };
 static const QLatin1StringView k_kw_mermaid[] = {
     "accDescr"_L1, "accTitle"_L1, "activate"_L1, "actor"_L1, "alt"_L1, "and"_L1, "autonumber"_L1, "axisFormat"_L1,
-    "break"_L1, "class"_L1, "classDef"_L1, "classDiagram"_L1, "click"_L1, "critical"_L1, "dateFormat"_L1,
-    "deactivate"_L1, "direction"_L1, "else"_L1, "end"_L1, "erDiagram"_L1, "flowchart"_L1, "gantt"_L1, "gitGraph"_L1,
-    "graph"_L1, "journey"_L1, "left"_L1, "linkStyle"_L1, "loop"_L1, "mindmap"_L1, "note"_L1, "of"_L1, "opt"_L1,
-    "over"_L1, "par"_L1, "participant"_L1, "pie"_L1, "rect"_L1, "right"_L1, "section"_L1, "sequenceDiagram"_L1,
-    "state"_L1, "stateDiagram"_L1, "style"_L1, "subgraph"_L1, "timeline"_L1, "title"_L1
+    "branch"_L1, "break"_L1, "checkout"_L1, "class"_L1, "classDef"_L1, "classDiagram"_L1, "click"_L1, "commit"_L1,
+    "critical"_L1, "dateFormat"_L1, "deactivate"_L1, "direction"_L1, "else"_L1, "end"_L1, "erDiagram"_L1,
+    "flowchart"_L1, "gantt"_L1, "gitGraph"_L1, "graph"_L1, "journey"_L1, "left"_L1, "linkStyle"_L1, "loop"_L1,
+    "merge"_L1, "mindmap"_L1, "note"_L1, "of"_L1, "opt"_L1, "over"_L1, "par"_L1, "participant"_L1, "pie"_L1,
+    "rect"_L1, "right"_L1, "section"_L1, "sequenceDiagram"_L1, "state"_L1, "stateDiagram"_L1, "style"_L1,
+    "subgraph"_L1, "switch"_L1, "timeline"_L1, "title"_L1
 };
 static const QLatin1StringView k_ty_mermaid[] = { "BT"_L1, "LR"_L1, "RL"_L1, "TB"_L1, "TD"_L1 };
 
