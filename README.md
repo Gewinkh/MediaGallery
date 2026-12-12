@@ -150,11 +150,10 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **New**: **Markdown**: Mathematical formulas are now rendered in text, on separate lines and in dedicated code blocks. Supported features include fractions, roots, sums, integrals, matrices, cases, scalable brackets and Greek letters. Formulas are also preserved in *Save as PDF*.
-- **New**: **Settings**: *General ▸ Frame rate* now lets software rendering match the monitor's refresh rate for scrolling and zooming, reaching 144 FPS on a 144 Hz display instead of around 60. The default follows the screen containing the window. A slider offers common refresh rates up to the screen's maximum. On 60 Hz displays, CPU usage remains unchanged.
-- **Improvement**: **Markdown**: Mermaid diagrams are now rendered in the background, so zooming and dragging respond immediately. Diagrams outside the visible area release their memory, saving tens of MB in files with many or very tall diagrams.
-- **New**: **Markdown**: Mermaid now supports git graphs, mindmaps, state diagrams and sequence diagrams, including their respective elements and structures. All are also supported in `.mmd` files and both diagram line styles.
-- **Fix**: **Markdown**: Improved Mermaid diagram layout: upward-running lines are straight, incoming and outgoing arrows no longer merge into fork-like points, and arrow labels no longer overlap other lines. Bold and italic formatting in diagram labels is now rendered correctly.
+- **Improvement**: **Smooth motion (software mode)**: Scrolling and other motion now advance in even steps synchronized with the screen. Wheel input reacts about 7 ms sooner on fast systems. Frame rate settings now offer only rates that divide the screen's refresh rate, avoiding uneven motion at lower rates.
+- **Improvement**: **Image editor**: Zooming images with many notes is now much smoother. With 50 notes, the image follows each wheel step within about 20 ms instead of up to 250 ms. Zooming text notes no longer uses excessive memory, saving about 1 GB with 50 notes. Drawings are briefly softened during zooming and become sharp again shortly after.
+- **Improvement**: **Markdown**: Mermaid diagrams now resize with the text while dragging the split divider and are sharp immediately after releasing it. Zooming keeps the point under the mouse fixed, allows twice the previous maximum zoom and updates the diagram frame immediately. Large diagrams with dotted lines also render about 20 % faster.
+- **Fix**: **Markdown**: Reduced the dark horizontal line appearing when zooming tall Mermaid diagrams. Formula brackets now align correctly around matrices and cases, both on screen and in PDF export. The feet of square brackets also align correctly.
 
 ---
 

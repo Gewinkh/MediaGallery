@@ -32,6 +32,8 @@ Item {
     required property int    vAlign
 
     property real imgScale: 1.0                // angezeigte Pixel je Bild-Pixel
+    //  Massstab, in dem die Canvas malen; im Zoom-Zug haelt die Flaeche ihn fest, die Szene skaliert das letzte Bild.
+    property real paintScale: imgScale
     property real imgWpx: 0                     // Bildgröße (Klemm-Grenzen)
     property real imgHpx: 0
     property var  surface: null
@@ -122,115 +124,136 @@ Item {
         color: box.highlightColor
         visible: box.hasPaper
     }
-    Canvas {                                        // Eselsohr unten rechts
-        id: fold
-        readonly property real f: Math.min(box.ctl.noteFoldPx * box.imgScale,
-                                           Math.min(box.width, box.height) / 3)
-        readonly property color paper: box.highlightColor
+    //  Eselsohr unten rechts. Nur mit Papier gebaut: eine verborgene Canvas malte trotzdem bei jeder Zoom-Rastung.
+    Loader {
+        id: foldLoader
+        readonly property real ps: box.paintScale
+        readonly property real f: active ? Math.min(box.ctl.noteFoldPx * ps,
+                                                    Math.min(Math.max(1, box.wPx * ps), Math.max(1, box.hPx * ps)) / 3) : 0
+        active: box.hasPaper
         anchors { right: parent.right; bottom: parent.bottom }
         width: Math.max(1, f)
         height: Math.max(1, f)
-        visible: box.hasPaper && f > 2
-        onPaperChanged: requestPaint()
-        onFChanged: requestPaint()
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            const flap = Qt.darker(paper, 1.18)
-            ctx.fillStyle = Qt.rgba(flap.r, flap.g, flap.b, paper.a)
-            ctx.beginPath()
-            ctx.moveTo(0, height); ctx.lineTo(width, 0); ctx.lineTo(width, height)
-            ctx.closePath(); ctx.fill()
-            const ln = Qt.darker(paper, 1.5)
-            ctx.strokeStyle = Qt.rgba(ln.r, ln.g, ln.b, paper.a)
-            ctx.lineWidth = Math.max(1, 1.0 * box.imgScale)
-            ctx.beginPath(); ctx.moveTo(0, height); ctx.lineTo(width, 0); ctx.stroke()
+        visible: f * scale > 2                      // gezeigte Groesse, nicht die gemalte
+        transformOrigin: Item.BottomRight
+        scale: active ? box.imgScale / ps : 1
+        sourceComponent: Canvas {
+            id: fold
+            readonly property real f: foldLoader.f
+            readonly property color paper: box.highlightColor
+            onPaperChanged: requestPaint()
+            onFChanged: requestPaint()
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                const flap = Qt.darker(paper, 1.18)
+                ctx.fillStyle = Qt.rgba(flap.r, flap.g, flap.b, paper.a)
+                ctx.beginPath()
+                ctx.moveTo(0, height); ctx.lineTo(width, 0); ctx.lineTo(width, height)
+                ctx.closePath(); ctx.fill()
+                const ln = Qt.darker(paper, 1.5)
+                ctx.strokeStyle = Qt.rgba(ln.r, ln.g, ln.b, paper.a)
+                ctx.lineWidth = Math.max(1, 1.0 * foldLoader.ps)
+                ctx.beginPath(); ctx.moveTo(0, height); ctx.lineTo(width, 0); ctx.stroke()
+            }
         }
     }
 
     // ZEICHNUNG (Freihand / Pfeil / Rechteck / Ellipse)
     //  Canvas deckt die Bounding-Box PLUS Linienbreiten-Rand ab (die äußere
     //  Stifthälfte darf nicht abgeschnitten werden - Export zeichnet mittig).
-    Canvas {
-        id: shape
-        visible: !box.isText
-        readonly property real pad: Math.max(2, box.lineWidth * box.imgScale)
-        anchors.fill: parent
-        anchors.margins: -pad
-        onPaint: {
-            const ctx = getContext("2d")
-            ctx.clearRect(0, 0, width, height)
-            ctx.lineCap = "round"; ctx.lineJoin = "round"
-            const sc = box.imgScale
-            const ox = pad, oy = pad     // Ursprung = Box-Ecke innerhalb des Canvas
-            const lw = Math.max(1, box.lineWidth * sc)
-            if (box.annKind === 1) {                 // Freihand
-                if (box.annPoints && box.annPoints.length >= 2) {
-                    ctx.strokeStyle = box.strokeColor; ctx.lineWidth = lw
-                    ctx.beginPath()
-                    for (var i = 0; i < box.annPoints.length; ++i) {
-                        const px = ox + (box.annPoints[i].x - box.xPx) * sc
-                        const py = oy + (box.annPoints[i].y - box.yPx) * sc
-                        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+    //  Textnotizen bekommen keine: ihre verborgene Canvas war so gross wie die Notiz und malte jede Rastung neu.
+    Loader {
+        id: shapeLoader
+        readonly property real ps: box.paintScale
+        readonly property real pad: active ? Math.max(2, box.lineWidth * ps) : 0
+        readonly property real k: active ? box.imgScale / ps : 1
+        active: !box.isText
+        //  Gemalt in `ps`, gezeigt in `imgScale`: die Box-Ecke (pad, pad) muss nach dem Skalieren auf (0, 0) liegen.
+        x: -pad * k
+        y: -pad * k
+        width: Math.max(1, box.wPx * ps) + 2 * pad
+        height: Math.max(1, box.hPx * ps) + 2 * pad
+        transformOrigin: Item.TopLeft
+        scale: k
+        sourceComponent: Canvas {
+            id: shape
+            readonly property real pad: shapeLoader.pad
+            onPaint: {
+                const ctx = getContext("2d")
+                ctx.clearRect(0, 0, width, height)
+                ctx.lineCap = "round"; ctx.lineJoin = "round"
+                const sc = shapeLoader.ps
+                const ox = pad, oy = pad     // Ursprung = Box-Ecke innerhalb des Canvas
+                const lw = Math.max(1, box.lineWidth * sc)
+                if (box.annKind === 1) {                 // Freihand
+                    if (box.annPoints && box.annPoints.length >= 2) {
+                        ctx.strokeStyle = box.strokeColor; ctx.lineWidth = lw
+                        ctx.beginPath()
+                        for (var i = 0; i < box.annPoints.length; ++i) {
+                            const px = ox + (box.annPoints[i].x - box.xPx) * sc
+                            const py = oy + (box.annPoints[i].y - box.yPx) * sc
+                            if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py)
+                        }
+                        ctx.stroke()
                     }
-                    ctx.stroke()
-                }
-            } else if (box.annKind === 2) {          // Pfeil
-                if (box.annPoints && box.annPoints.length >= 2) {
-                    const fx = ox + (box.annPoints[0].x - box.xPx) * sc
-                    const fy = oy + (box.annPoints[0].y - box.yPx) * sc
-                    const tx = ox + (box.annPoints[1].x - box.xPx) * sc
-                    const ty = oy + (box.annPoints[1].y - box.yPx) * sc
+                } else if (box.annKind === 2) {          // Pfeil
+                    if (box.annPoints && box.annPoints.length >= 2) {
+                        const fx = ox + (box.annPoints[0].x - box.xPx) * sc
+                        const fy = oy + (box.annPoints[0].y - box.yPx) * sc
+                        const tx = ox + (box.annPoints[1].x - box.xPx) * sc
+                        const ty = oy + (box.annPoints[1].y - box.yPx) * sc
+                        ctx.strokeStyle = box.strokeColor; ctx.lineWidth = lw
+                        ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(tx, ty); ctx.stroke()
+                        // Pfeilspitze (identische Geometrie wie der Export).
+                        const ang = Math.atan2(ty - fy, tx - fx)
+                        const len = Math.max(14 * sc, box.lineWidth * 4 * sc)
+                        const spread = Math.PI / 7
+                        ctx.beginPath()
+                        ctx.moveTo(tx, ty)
+                        ctx.lineTo(tx - len * Math.cos(ang - spread), ty - len * Math.sin(ang - spread))
+                        ctx.moveTo(tx, ty)
+                        ctx.lineTo(tx - len * Math.cos(ang + spread), ty - len * Math.sin(ang + spread))
+                        ctx.stroke()
+                    }
+                } else {                                 // Rechteck / Ellipse
+                    const rx = ox, ry = oy
+                    const rw = Math.max(1, box.wPx * sc), rh = Math.max(1, box.hPx * sc)
+                    if (box.fillColor.a > 0) {
+                        ctx.fillStyle = box.fillColor
+                        if (box.annKind === 4) { _ellipsePath(ctx, rx, ry, rw, rh); ctx.fill() }
+                        else ctx.fillRect(rx, ry, rw, rh)
+                    }
                     ctx.strokeStyle = box.strokeColor; ctx.lineWidth = lw
-                    ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(tx, ty); ctx.stroke()
-                    // Pfeilspitze (identische Geometrie wie der Export).
-                    const ang = Math.atan2(ty - fy, tx - fx)
-                    const len = Math.max(14 * sc, box.lineWidth * 4 * sc)
-                    const spread = Math.PI / 7
-                    ctx.beginPath()
-                    ctx.moveTo(tx, ty)
-                    ctx.lineTo(tx - len * Math.cos(ang - spread), ty - len * Math.sin(ang - spread))
-                    ctx.moveTo(tx, ty)
-                    ctx.lineTo(tx - len * Math.cos(ang + spread), ty - len * Math.sin(ang + spread))
-                    ctx.stroke()
+                    if (box.annKind === 4) { _ellipsePath(ctx, rx, ry, rw, rh); ctx.stroke() }
+                    else ctx.strokeRect(rx, ry, rw, rh)
                 }
-            } else {                                 // Rechteck / Ellipse
-                const rx = ox, ry = oy
-                const rw = box.width, rh = box.height
-                if (box.fillColor.a > 0) {
-                    ctx.fillStyle = box.fillColor
-                    if (box.annKind === 4) { _ellipsePath(ctx, rx, ry, rw, rh); ctx.fill() }
-                    else ctx.fillRect(rx, ry, rw, rh)
-                }
-                ctx.strokeStyle = box.strokeColor; ctx.lineWidth = lw
-                if (box.annKind === 4) { _ellipsePath(ctx, rx, ry, rw, rh); ctx.stroke() }
-                else ctx.strokeRect(rx, ry, rw, rh)
             }
+            function _ellipsePath(ctx, x, y, w, h) {
+                ctx.beginPath()
+                const kappa = 0.5522847498
+                const cx = w / 2, cy = h / 2
+                const ex = w, ey = h
+                ctx.moveTo(x, y + cy)
+                ctx.bezierCurveTo(x, y + cy - cy * kappa, x + cx - cx * kappa, y, x + cx, y)
+                ctx.bezierCurveTo(x + cx + cx * kappa, y, x + ex, y + cy - cy * kappa, x + ex, y + cy)
+                ctx.bezierCurveTo(x + ex, y + cy + cy * kappa, x + cx + cx * kappa, y + ey, x + cx, y + ey)
+                ctx.bezierCurveTo(x + cx - cx * kappa, y + ey, x, y + cy + cy * kappa, x, y + cy)
+                ctx.closePath()
+            }
+            // Neu zeichnen bei jeder relevanten Änderung.
+            Connections {
+                target: box
+                function onWPxChanged()            { shape.requestPaint() }
+                function onHPxChanged()            { shape.requestPaint() }
+                function onAnnPointsChanged()      { shape.requestPaint() }
+                function onStrokeColorChanged()    { shape.requestPaint() }
+                function onLineWidthChanged()      { shape.requestPaint() }
+                function onFillColorChanged()      { shape.requestPaint() }
+                function onPaintScaleChanged()     { shape.requestPaint() }
+            }
+            Component.onCompleted: requestPaint()
         }
-        function _ellipsePath(ctx, x, y, w, h) {
-            ctx.beginPath()
-            const kappa = 0.5522847498
-            const cx = w / 2, cy = h / 2
-            const ex = w, ey = h
-            ctx.moveTo(x, y + cy)
-            ctx.bezierCurveTo(x, y + cy - cy * kappa, x + cx - cx * kappa, y, x + cx, y)
-            ctx.bezierCurveTo(x + cx + cx * kappa, y, x + ex, y + cy - cy * kappa, x + ex, y + cy)
-            ctx.bezierCurveTo(x + ex, y + cy + cy * kappa, x + cx + cx * kappa, y + ey, x + cx, y + ey)
-            ctx.bezierCurveTo(x + cx - cx * kappa, y + ey, x, y + cy + cy * kappa, x, y + cy)
-            ctx.closePath()
-        }
-        // Neu zeichnen bei jeder relevanten Änderung.
-        Connections {
-            target: box
-            function onWidthChanged()          { shape.requestPaint() }
-            function onHeightChanged()         { shape.requestPaint() }
-            function onAnnPointsChanged()      { shape.requestPaint() }
-            function onStrokeColorChanged()    { shape.requestPaint() }
-            function onLineWidthChanged()      { shape.requestPaint() }
-            function onFillColorChanged()      { shape.requestPaint() }
-            function onImgScaleChanged()       { shape.requestPaint() }
-        }
-        Component.onCompleted: requestPaint()
     }
 
     // Rahmen (nur Edit-Modus; Akzent bei Auswahl)

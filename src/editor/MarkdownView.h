@@ -75,6 +75,12 @@ private:
     qreal umrechnen(qreal y, bool zurueck) const;
 };
 
+// Diagramm in der Breitenvorschau: Kasten zur Blocklage und Grundmassstab bei der neuen Breite.
+struct DiagrammVorschau {
+    QRectF kasten;
+    qreal grund = 0;
+};
+
 class MarkdownView : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
@@ -385,6 +391,7 @@ private:
         int nummer;
         QTextLayout* tl = nullptr;   // Vorschau; sonst das Blocklayout
         quint64 lage = 0;            // Nummer des Vorschau-Layouts: ein gebauter Teil passt nur zu genau diesem
+        DiagrammVorschau diagramm{};
     };
     //  Breitenvorschau: Abschnitte um den Anker, fuer die neue Breite gebrochen. Ein Abschnitt ist ein Block, eine
     //  Tabellenzeile, deren Spalten mitfliessen, oder eine ganze starre Tabelle; Bilder und feste Zeilen ruecken nur.
@@ -406,6 +413,8 @@ private:
         Gebrochen g;
         std::vector<Zelle> zellen;
         const QTextTable* tabelle = nullptr;
+        DiagrammVorschau diagramm{};
+        quint64 diagrammNr = 0;
     };
     //  Je Tabelle und Dokument einmal vermessen; Kanten und Breiten der Spalten bei der Vorschaubreite `dw`.
     struct Tabelle {
@@ -451,6 +460,11 @@ private:
     std::shared_ptr<std::atomic<bool>> m_malStopp = std::make_shared<std::atomic<bool>>(false);
     MalStand m_mal;
 
+    //  Zoom per Rad: Diagramm, Diagrammpunkt unter dem Zeiger und Zeiger der letzten Rastung.
+    int m_radDiagramm = -1;
+    QMetaObject::Connection m_radBild;
+    QPointF m_radPunkt, m_radZeiger;
+
     int m_ziehDiagramm = -1;
     QRectF m_ziehKasten;
     QTextImageFormat m_ziehFormat;
@@ -458,9 +472,10 @@ private:
 
     QTextBlock kaestchenBei(QPointF p) const;
     //  Kasten in Ansichtslage und Platzhalter des Diagramms unter `p`; -1 ohne.
-    int diagrammBei(QPointF p, QRectF* kasten = nullptr, QTextImageFormat* f = nullptr) const;
+    int diagrammBei(QPointF p, QRectF* kasten = nullptr, QTextImageFormat* f = nullptr, int nur = -1) const;
     bool diagrammZiehen(QPointF p);
     bool diagrammSchieben(int i, const QRectF& kasten, const QTextImageFormat& f, QPointF p, qreal stufen, QPointF weg);
+    void radRuhe();
 
     int naechsteStelle(QPointF p) const;
     void follow(bool erzwungen);
@@ -472,6 +487,7 @@ private:
     const Tabelle& tabelle(const QTextTable* t, qreal dw);
     Abschnitt tabellenZeile(const md::RenderedDocument& doc, const QTextTable* t, const Tabelle& tab, int zeile);
     Gebrochen brechen(const QTextBlock& b, bool zelle, qreal dw);
+    void diagrammVorschau(const md::RenderedDocument& doc, Abschnitt& a, qreal dw);
     void ankerSetzen(const md::RenderedDocument& doc, qreal y, const UmbruchVorschau* bisher);
     qreal zeileOben(const md::RenderedDocument& doc, int pos) const;
 };

@@ -115,6 +115,12 @@ Item {
         img.source = ""
     }
 
+    //  Notiz-Canvas malen im Zoom-Zug nicht je Rastung neu (je Notiz ein neuer Puffer in Zoomgroesse): bis 150 ms
+    //  Ruhe skaliert die Szene ihr letztes Bild, dann malt jede einmal im neuen Massstab.
+    property real notePaintScale: 1.0
+    onDispScaleChanged: if (!notePaintRest.running) root.notePaintScale = root.dispScale
+    Timer { id: notePaintRest; interval: 150; onTriggered: root.notePaintScale = root.dispScale }
+
     function _clampScale(s) { return Math.max(root.minScale, Math.min(s, root.maxScale)) }
     function setDispScale(s) {
         const ns = _clampScale(s)
@@ -124,6 +130,7 @@ Item {
         const cy = view.contentY + view.height / 2
         root._fitMode = false
         root._zoomStep = true
+        notePaintRest.restart()
         root.dispScale = ns
         view.contentX = Math.max(0, Math.min(cx * ratio - view.width / 2,  Math.max(0, view.contentWidth  - view.width)))
         view.contentY = Math.max(0, Math.min(cy * ratio - view.height / 2, Math.max(0, view.contentHeight - view.height)))
@@ -229,6 +236,7 @@ Item {
                 model: root.editCtl.annModel
                 delegate: ImageEditBox {
                     imgScale: root.dispScale
+                    paintScale: root.notePaintScale
                     imgWpx: root.natW
                     imgHpx: root.natH
                     surface: root

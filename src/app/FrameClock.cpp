@@ -1,10 +1,16 @@
 #include "app/FrameClock.h"
 
+#include <QGuiApplication>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QScreen>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+
+namespace {
+constexpr int kMinHz = 20;
+}
 
 FrameClock& FrameClock::instance() {
     static FrameClock takt;
@@ -12,21 +18,28 @@ FrameClock& FrameClock::instance() {
 }
 
 FrameClock::FrameClock() {
-    m_takt.setTimerType(Qt::PreciseTimer);
-    connect(&m_takt, &QTimer::timeout, this, [this] { advance(); });
+    m_uhr.start();
+    m_wecker.setSingleShot(true);
+    m_wecker.setTimerType(Qt::PreciseTimer);
+    connect(&m_wecker, &QChronoTimer::timeout, this, [this] {
+        if (isRunning()) takt(false, true);
+    });
 }
 
 int FrameClock::wirksam(int gewuenscht, int schirmHz) {
-    const int schirm = schirmHz > 0 ? schirmHz : 60;
-    return gewuenscht > 0 ? std::min(gewuenscht, schirm) : schirm;
+    const QList<int> l = stufen(schirmHz);
+    if (gewuenscht <= 0) return l.back();
+    int r = l.front();
+    for (int s : l)
+        if (s <= gewuenscht) r = s;
+    return r;
 }
 
 QList<int> FrameClock::stufen(int schirmHz) {
-    static constexpr int kStufen[] = {30, 60, 75, 90, 120, 144, 165, 170, 180, 240, 300, 360, 480, 500};
     const int schirm = schirmHz > 0 ? schirmHz : 60;
     QList<int> l;
-    for (int s : kStufen)
-        if (s < schirm) l.append(s);
+    for (int k = schirm / kMinHz; k > 1; --k)
+        if (schirm % k == 0) l.append(schirm / k);
     l.append(schirm);
     return l;
 }
@@ -35,7 +48,33 @@ void FrameClock::attach(QQuickWindow* w) {
     if (!w || m_fenster == w) return;
     m_fenster = w;
     m_software = w->rendererInterface()->graphicsApi() == QSGRendererInterface::Software;
+    //  Nur Wayland liefert Bildanforderungen im Takt des Compositors; offscreen, X11 und Windows nach 5 ms. Dort lief
+    //  die Zeit je Bild eine Periode voraus (dreifach bei 60 Hz), also treibt der Wecker auf den Periodengrenzen.
+    m_ungetaktet = !QGuiApplication::platformName().startsWith(u"wayland");
     connect(w, &QWindow::screenChanged, this, [this] { schirmFolgen(); });
+    if (m_software) {
+        w->installEventFilter(this);
+        //  Nach jeder Uebergabe ein Bild anfordern: Wayland liefert es erst mit dem Rueckruf des Compositors.
+        //  Unter dem Schirmtakt nur bis zur ersten Phase, sonst kostete jedes uebersprungene Bild einen leeren Lauf.
+        connect(w, &QQuickWindow::frameSwapped, this, [this] {
+            if (!isRunning() || (m_k > 1 && m_gerastet) || !m_fenster || m_ungetaktet) return;
+            m_wartet = true;
+            if (m_k == 1) {
+                //  Den naechsten Stand rechnen, waehrend der Compositor zeigt: am Rueckruf bleibt nur das Zeichnen.
+                //  Erst am Rueckruf gerechnet verpasste die Galerie bei ~1 Periode Arbeit jedes zweite Bild.
+                m_vorziehen = true;
+                QMetaObject::invokeMethod(this, [this] {
+                    if (!m_vorziehen || !isRunning()) return;
+                    m_vorziehen = false;
+                    //  Nie mehr als zwei Perioden vor der Wanduhr, falls Rueckrufe schneller kaemen als der Schirm.
+                    if (double(m_n + 1) > std::floor((jetzt() - m_t0) / m_periode) + 2) return;
+                    m_vorgezogen = true;
+                    schritt(m_n + 1);
+                }, Qt::QueuedConnection);
+            }
+            m_fenster->requestUpdate();
+        });
+    }
     schirmFolgen();
 }
 
@@ -43,7 +82,7 @@ void FrameClock::setWanted(int hz) {
     hz = std::max(0, hz);
     if (hz == m_gewuenscht) return;
     m_gewuenscht = hz;
-    anwenden();
+    applyScreenRate(m_schirmRate);
 }
 
 void FrameClock::schirmFolgen() {
@@ -55,26 +94,98 @@ void FrameClock::schirmFolgen() {
 
 void FrameClock::anwenden() {
     QScreen* s = m_fenster ? m_fenster->screen() : nullptr;
-    m_schirmHz = s && s->refreshRate() > 0 ? int(std::lround(s->refreshRate())) : 60;
+    applyScreenRate(s ? s->refreshRate() : 0.0);
+}
+
+void FrameClock::applyScreenRate(double hz) {
+    m_schirmRate = hz > 0 ? hz : 60.0;
+    m_schirmHz = int(std::lround(m_schirmRate));
     m_hz = wirksam(m_gewuenscht, m_schirmHz);
-    //  Bei 60 bleibt Qts eigene Uhr: ein 60-Hz-Schirm kostet damit genau so viel CPU wie vorher.
-    const bool eigen = m_software && m_hz != 60;
-    if (eigen) m_takt.setInterval(std::max(1, int(std::lround(1000.0 / m_hz))));
-    if (eigen != m_installiert) {
-        m_installiert = eigen;
-        if (eigen) install();
+    m_k = std::max(1, m_schirmHz / m_hz);
+    const double periode = 1000.0 / m_schirmRate;
+    //  Neue Periode mitten in einer Animation: Zeit ab dem letzten Stand weiterzaehlen, nie zurueck.
+    if (periode != m_periode && isRunning()) {
+        m_basis = m_ms;
+        m_n = 0;
+        m_t0 = jetzt();
+        m_gerastet = false;
+    }
+    m_periode = periode;
+    if (m_software != m_installiert) {
+        m_installiert = m_software;
+        if (m_software) install();
         else uninstall();
     }
     emit changed();
 }
 
+bool FrameClock::eventFilter(QObject* o, QEvent* e) {
+    if (e->type() == QEvent::UpdateRequest && o == m_fenster && isRunning() && !m_ungetaktet) {
+        const bool gepaced = m_wartet;
+        m_wartet = false;
+        takt(gepaced, false);
+    }
+    return QAnimationDriver::eventFilter(o, e);
+}
+
+void FrameClock::takt(bool gepaced, bool wecker) {
+    const double t = jetzt();
+    const double p = m_periode;
+    m_vorziehen = false;
+    if (gepaced) {
+        //  Dieser Rueckruf gehoert zum vorgezogenen Stand, sonst zum Bild nach dem letzten.
+        const qint64 erwartet = m_vorgezogen ? m_n : m_n + 1;
+        if (!m_gerastet) {
+            m_t0 = t - double(erwartet) * p;
+            m_gerastet = true;
+        } else {
+            //  Nur langsam nachziehen: ein einzelner verspaeteter Rueckruf soll die Phase nicht verschieben.
+            m_t0 += (t - (m_t0 + double(std::llround((t - m_t0) / p)) * p)) / 4;
+        }
+    }
+    m_vorgezogen = false;
+    //  Der Wecker kommt mit Absicht eine halbe Periode spaet: abrunden, sonst taete jeder Tick zwei Schritte.
+    const qint64 m = wecker ? std::max(qint64(std::floor((t - m_t0) / p)), m_n + m_k) : std::llround((t - m_t0) / p);
+    if (m >= m_n + m_k) schritt(m_n + (m - m_n) / m_k * m_k);
+    else wecken();
+}
+
+void FrameClock::schritt(qint64 n) {
+    m_n = n;
+    m_ms = m_basis + std::llround(double(m_n) * m_periode);
+    advance();
+    wecken();
+}
+
+void FrameClock::wecken() {
+    if (!isRunning()) return;
+    //  Rueckfall, falls kein Bild kommt (nichts Sichtbares bewegt sich); unter dem Schirmtakt der eigentliche Takt.
+    //  Millisekunden-Zeitgeber wichen bis 1,3 ms ab und verfehlten die Periode, deshalb Nanosekunden.
+    const double p = m_periode;
+    const double ziel = m_ungetaktet  ? m_t0 + double(m_n + m_k) * p
+                        : m_vorgezogen ? m_t0 + double(m_n) * p + p / 2
+                                       : m_t0 + double(m_n + m_k) * p + (m_k == 1 ? p / 2 : 0.5);
+    m_wecker.setInterval(std::chrono::nanoseconds(std::max<qint64>(0, qint64((ziel - jetzt()) * 1e6))));
+    m_wecker.start();
+}
+
 void FrameClock::start() {
-    m_uhr.start();
+    m_basis = 0;
+    m_n = 0;
+    m_ms = 0;
+    m_t0 = jetzt();
+    m_gerastet = false;
+    m_wartet = false;
+    m_vorziehen = false;
+    m_vorgezogen = false;
     QAnimationDriver::start();
-    m_takt.start();
+    m_wecker.setInterval(std::chrono::nanoseconds(0));
+    m_wecker.start();
 }
 
 void FrameClock::stop() {
-    m_takt.stop();
+    m_wecker.stop();
+    m_wartet = false;
+    m_vorziehen = false;
     QAnimationDriver::stop();
 }

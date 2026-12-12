@@ -501,6 +501,8 @@ bool sichtbar(const QPainter& p, const QRectF& r) {
 
 // Gestrichelt selbst zerlegt und durchgezogen gezeichnet: Qts Strichzerleger beginnt das Muster am Rand des Zielbilds
 // anders, in Kacheln sassen die Striche versetzt. Abgeflacht nur mit dem Massstab, nicht der Verschiebung der Kachel.
+// Ein Strich ist mindestens Muster x 1 Geraetepixel lang wie bei Qt (sonst zehntausende Subpixel-Striche, kaum
+// sichtbar); Striche ausserhalb des Ziels entfallen, gezeichnet als Linien (Qts schneller Linienweg statt Pfad).
 void ziehe(QPainter& p, const QPainterPath& weg) {
     const QPen stift = p.pen();
     if (stift.style() == Qt::SolidLine || stift.style() == Qt::NoPen) {
@@ -510,31 +512,45 @@ void ziehe(QPainter& p, const QPainterPath& weg) {
     const QTransform w = p.worldTransform();
     const qreal sx = std::hypot(w.m11(), w.m12()), sy = std::hypot(w.m21(), w.m22());
     if (sx <= 0 || sy <= 0) return;
-    const QTransform skala = QTransform::fromScale(sx, sy), zurueck = QTransform::fromScale(1 / sx, 1 / sy);
+    const QTransform skala = QTransform::fromScale(sx, sy);
     const QList<qreal> muster = stift.dashPattern();
-    const qreal breite = std::max<qreal>(stift.widthF(), 1);
-    QPainterPath striche;
+    if (muster.isEmpty()) return;
+    const qreal einheit = std::max<qreal>(std::max<qreal>(stift.widthF(), 1) * sx, 1);
+    qreal periode = 0;
+    for (const qreal m : muster) periode += m * einheit;
+    if (periode <= 0) return;
+    //  Ziel in Massstabslage samt Strichbreite; ohne Geraet alles.
+    QRectF ziel(-1e300, -1e300, 2e300, 2e300);
+    if (const QPaintDevice* g = p.device(); g && w.isInvertible()) {
+        const qreal rand = stift.widthF() * std::max(sx, sy) + 2;
+        ziel = skala.mapRect(w.inverted().mapRect(QRectF(0, 0, g->width(), g->height())))
+                   .adjusted(-rand, -rand, rand, rand);
+    }
+    const qreal ix = 1 / sx, iy = 1 / sy;
+    QList<QLineF> striche;
     for (const QPolygonF& zug : weg.toSubpathPolygons(skala)) {
-        size_t i = 0;
-        qreal rest = muster.isEmpty() ? 1e9 : muster[0] * breite * sx;
+        qsizetype i = 0;
+        qreal rest = muster[0] * einheit;
         bool an = true;
         for (qsizetype k = 0; k + 1 < zug.size(); ++k) {
             QPointF a = zug[k];
             const QPointF b = zug[k + 1];
             qreal l = std::hypot(b.x() - a.x(), b.y() - a.y());
+            const bool draussen = std::max(a.x(), b.x()) < ziel.left() || std::min(a.x(), b.x()) > ziel.right()
+                                  || std::max(a.y(), b.y()) < ziel.top() || std::min(a.y(), b.y()) > ziel.bottom();
+            //  Ganze Perioden enden im selben Musterstand.
+            if (draussen && l > periode) l = std::fmod(l, periode);
+            const QPointF schrittweise = draussen ? QPointF() : (b - a) / std::max(l, qreal(1e-12));
             while (l > 0) {
                 const qreal schritt = std::min(l, rest);
-                const QPointF e = a + (b - a) * (schritt / l);
-                if (an) {
-                    striche.moveTo(zurueck.map(a));
-                    striche.lineTo(zurueck.map(e));
-                }
+                const QPointF e = a + schrittweise * schritt;
+                if (an && !draussen) striche.append(QLineF(a.x() * ix, a.y() * iy, e.x() * ix, e.y() * iy));
                 a = e;
                 l -= schritt;
                 rest -= schritt;
                 if (rest <= 1e-9) {
-                    i = (i + 1) % size_t(muster.size());
-                    rest = muster[qsizetype(i)] * breite * sx;
+                    i = (i + 1) % muster.size();
+                    rest = muster[i] * einheit;
                     an = !an;
                 }
             }
@@ -543,7 +559,7 @@ void ziehe(QPainter& p, const QPainterPath& weg) {
     QPen voll = stift;
     voll.setStyle(Qt::SolidLine);
     p.setPen(voll);
-    p.drawPath(striche);
+    p.drawLines(striche);
     p.setPen(stift);
 }
 

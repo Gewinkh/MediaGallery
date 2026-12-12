@@ -1214,13 +1214,17 @@ Kasten Setzer::begrenzer(const QString& d, qreal hoehe, Stil st, bool immerGezei
         p.cubicTo(x(bauch + 1.9 * t), y1 - 0.22 * hoehe, x(bauch + 1.9 * t), y0 + 0.22 * hoehe, x(ende), y0);
         p.closeSubpath();
     } else if (z == u'[' || z == u']' || z == u'⌊' || z == u'⌋' || z == u'⌈' || z == u'⌉') {
+        //  Ein Umriss statt Rechtecke: ueberlappende Rechtecke deckt der Rasterer an der Kante doppelt,
+        //  der Fuss wirkte dann gegen den Stamm versetzt.
         const qreal l = 0.3 * w, arm = 0.5 * w;
-        const qreal links = rechts ? w - l - t : l;
-        p.addRect(QRectF(links, y0, t, hoehe));
-        const qreal armX = rechts ? w - l - arm : l;
-        if (z != u'⌊' && z != u'⌋') p.addRect(QRectF(armX, y0, arm, t));
-        if (z != u'⌈' && z != u'⌉') p.addRect(QRectF(armX, y1 - t, arm, t));
-        p.setFillRule(Qt::WindingFill);
+        const bool oben = z != u'⌊' && z != u'⌋', unten = z != u'⌈' && z != u'⌉';
+        p.moveTo(x(l), y0);
+        p.lineTo(x(oben ? l + arm : l + t), y0);
+        if (oben) p.lineTo(x(l + arm), y0 + t), p.lineTo(x(l + t), y0 + t);
+        if (unten) p.lineTo(x(l + t), y1 - t), p.lineTo(x(l + arm), y1 - t), p.lineTo(x(l + arm), y1);
+        else p.lineTo(x(l + t), y1);
+        p.lineTo(x(l), y1);
+        p.closeSubpath();
     } else if (z == u'|' || z == u'‖') {
         if (z == u'|') {
             p.addRect(QRectF((w - t) / 2, y0, t, hoehe));
@@ -1276,16 +1280,18 @@ Kasten Setzer::matrix(const Knoten& k, Stil st) {
         spalten = std::max(spalten, int(z.size()));
         zellen.append(std::move(z));
     }
-    QList<qreal> breite(spalten, 0), o, u;
+    QList<qreal> breite(spalten, 0), o, u, tinteO, tinteU;
     for (const auto& z : zellen) {
-        qreal zo = 0.84 * ez, zu = 0.36 * ez;
+        qreal to = 0, tu = 0;
         for (int c = 0; c < z.size(); ++c) {
             breite[c] = std::max(breite[c], z[c].b);
-            zo = std::max(zo, z[c].o);
-            zu = std::max(zu, z[c].u);
+            to = std::max(to, z[c].o);
+            tu = std::max(tu, z[c].u);
         }
-        o.append(zo);
-        u.append(zu);
+        o.append(std::max(to, 0.84 * ez));
+        u.append(std::max(tu, 0.36 * ez));
+        tinteO.append(to);
+        tinteU.append(tu);
     }
     const qreal zeilenLuecke = ausgerichtet || k.text == u"{" ? 0.3 * E : 0.15 * E;
     const auto luecke = [&](int c) {   // vor Spalte c
@@ -1303,11 +1309,19 @@ Kasten Setzer::matrix(const Knoten& k, Stil st) {
     qreal gesamtH = 0;
     for (qsizetype r = 0; r < zellen.size(); ++r) gesamtH += o[r] + u[r] + (r ? zeilenLuecke : 0);
     const qreal a = achse(st);
-    qreal y = -a - gesamtH / 2;
+    //  Die Zeilenstuetzen sind unten knapper als oben: Ziffern ohne Unterlaenge stuenden in der Klammer zu hoch,
+    //  ihr Fuss ragte unten weiter ueber. Mit Klammern wird daher die Tinte auf die Achse gemittelt.
+    qreal versatz = 0;
+    if (!zellen.isEmpty() && (!k.text.isEmpty() || !k.rechts.isEmpty())
+        && tinteO.first() + tinteU.first() > 0 && tinteO.last() + tinteU.last() > 0) {
+        const qreal oben = o.first() - tinteO.first(), unten = u.last() - tinteU.last();
+        versatz = std::clamp((oben - unten) / 2, -0.25 * E, 0.25 * E);
+    }
+    qreal y = -a - gesamtH / 2 - versatz;
     Kasten out;
     out.b = gesamtB;
-    out.o = a + gesamtH / 2;
-    out.u = gesamtH / 2 - a;
+    out.o = a + gesamtH / 2 + versatz;
+    out.u = gesamtH / 2 - a - versatz;
     for (qsizetype r = 0; r < zellen.size(); ++r) {
         if (r) y += zeilenLuecke;
         y += o[r];

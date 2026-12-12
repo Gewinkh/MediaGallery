@@ -1,36 +1,43 @@
 #pragma once
 #include <QAnimationDriver>
+#include <QChronoTimer>
 #include <QElapsedTimer>
 #include <QList>
 #include <QPointer>
-#include <QTimer>
 
 class QQuickWindow;
 
 // Takt der Animationen auf dem Software-Backend. Dessen Render-Schleife laesst Qts 16-ms-Uhr stehen, die auch auf
 // einem 144-Hz-Schirm nur ~60 Bilder/s anstoesst; OpenGL/Vulkan takten selbst mit dem Schirm und bleiben unberuehrt.
+// Getickt wird an den Bildanforderungen des Compositors, die Zeit springt um ganze Perioden: gleicher Schritt je Bild.
 class FrameClock : public QAnimationDriver {
     Q_OBJECT
 public:
     static FrameClock& instance();
 
-    // 0 = Rate des Schirms; nie ueber dem Schirm, dort zeigte der Compositor die Bilder ohnehin nicht.
+    // 0 = Rate des Schirms; sonst die groesste Stufe nicht ueber dem Wunsch, nie eine, die den Schirm nicht teilt.
     static int wirksam(int gewuenscht, int schirmHz);
-    // Waehlbare Stufen bis zur Rate des Schirms, die selbst immer dabei ist.
+    // Ganzzahlige Teiler der Schirmrate ab 20 Hz, aufsteigend; die Schirmrate selbst ist immer dabei.
     static QList<int> stufen(int schirmHz);
 
     void attach(QQuickWindow* w);
     void setWanted(int hz);
+    // Nimmt eine neue Schirmrate an; der gemerkte Wunsch bleibt, nur die wirksame Rate wird neu bestimmt.
+    void applyScreenRate(double hz);
     int wanted() const { return m_gewuenscht; }
     int screenHz() const { return m_schirmHz; }
     int effectiveHz() const { return m_hz; }
+    int skip() const { return m_k; }
+    double periodMs() const { return m_periode; }
     bool applies() const { return m_software; }
+
+    bool eventFilter(QObject* o, QEvent* e) override;
+    qint64 elapsed() const override { return m_ms; }
 
 signals:
     void changed();
 
 protected:
-    qint64 elapsed() const override { return m_uhr.elapsed(); }
     void start() override;
     void stop() override;
 
@@ -38,14 +45,30 @@ private:
     FrameClock();
     void schirmFolgen();
     void anwenden();
+    void takt(bool gepaced, bool wecker);
+    void schritt(qint64 n);
+    void wecken();
+    double jetzt() const { return m_uhr.nsecsElapsed() / 1e6; }
 
     QPointer<QQuickWindow> m_fenster;
     QMetaObject::Connection m_rate;
-    QTimer m_takt;
+    QChronoTimer m_wecker;
     QElapsedTimer m_uhr;
+    double m_schirmRate = 60;
+    double m_periode = 1000.0 / 60;
+    double m_t0 = 0;
+    qint64 m_n = 0;
+    qint64 m_basis = 0;
+    qint64 m_ms = 0;
     int m_gewuenscht = 0;
     int m_schirmHz = 60;
     int m_hz = 60;
+    int m_k = 1;
     bool m_software = false;
     bool m_installiert = false;
+    bool m_gerastet = false;
+    bool m_wartet = false;
+    bool m_vorziehen = false;
+    bool m_vorgezogen = false;
+    bool m_ungetaktet = false;
 };

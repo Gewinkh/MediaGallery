@@ -1131,9 +1131,9 @@ qreal diagrammBegrenzen(const DiagrammBild& d, QSizeF kasten, qreal grund, Diagr
         std::nth_element(breiten.begin(), breiten.begin() + breiten.size() / 2, breiten.end());
         mittel = breiten[breiten.size() / 2];
     }
-    //  Ein Viertel Abstand je Knoten: drei Knoten samt Kanten fuellen dann die Breite.
+    //  Ein Viertel Abstand je Knoten: drei Knoten samt Kanten fuellen dann die Breite; die Grenze liegt beim Doppelten.
     const qreal nah = kasten.width() / (3 * 1.25 * std::max<qreal>(1, mittel));
-    const qreal lo = std::min(grund, ganz), hi = std::max({grund, nah, qreal(1)});
+    const qreal lo = std::min(grund, ganz), hi = 2 * std::max({grund, nah, qreal(1)});
     s.zoom = std::clamp(s.zoom, lo / grund, hi / grund);
     const qreal m = grund * s.zoom;
     const auto achse = [](qreal mitte, qreal sicht, qreal g) {
@@ -1182,27 +1182,34 @@ Qt::LayoutDirection inhaltsRichtung(const QTextDocument& doc, Qt::LayoutDirectio
     return ohneRichtung;
 }
 
+DiagrammMass diagrammMass(const RenderedDocument& doc, const DiagrammBild& d, qreal breite, qreal hoehe, qreal zoom) {
+    const QTextBlockFormat bf = d.block.blockFormat();
+    const qreal frei = breite - bf.leftMargin() - bf.rightMargin() - bf.indent() * doc.indentWidth();
+    const qreal gw = std::ceil(d.diagramm.groesse.width()), gh = std::ceil(d.diagramm.groesse.height());
+    DiagrammMass m;
+    m.breite = std::max<qreal>(1, std::min(gw, std::floor(frei)));
+    if (hoehe > 0 && gh * m.breite / gw > hoehe) m.breite = std::max<qreal>(1, std::floor(gw * hoehe / gh));
+    //  Lange LR-Ketten schrumpften sonst zu unlesbaren Streifen; der Kasten zeigt dann einen Ausschnitt.
+    m.grund = hoehe > 0 ? m.breite / gw : std::max(m.breite / gw, kMinDiagramm);
+    //  Ganze Pixel: Bild und Zeile gleich hoch, die Ansicht kopiert es dann ohne Skalieren.
+    m.hoehe = hoehe > 0 ? std::max<qreal>(1, std::round(gh * m.grund)) : diagrammHoehe(d, m.grund, zoom);
+    return m;
+}
+
 void diagrammeEinpassen(RenderedDocument& doc, qreal breite, qreal hoehe, const QHash<int, qreal>* zoom, int nur) {
     for (int i = nur < 0 ? 0 : nur; i < (nur < 0 ? doc.diagramme.size() : std::min<int>(nur + 1, doc.diagramme.size()));
          ++i) {
         const DiagrammBild& d = doc.diagramme[i];
-        const QTextBlockFormat bf = d.block.blockFormat();
-        const qreal frei = breite - bf.leftMargin() - bf.rightMargin() - bf.indent() * doc.indentWidth();
-        const qreal gw = std::ceil(d.diagramm.groesse.width()), gh = std::ceil(d.diagramm.groesse.height());
-        qreal w = std::max<qreal>(1, std::min(gw, std::floor(frei)));
-        if (hoehe > 0 && gh * w / gw > hoehe) w = std::max<qreal>(1, std::floor(gw * hoehe / gh));
-        //  Lange LR-Ketten schrumpften sonst zu unlesbaren Streifen; der Kasten zeigt dann einen Ausschnitt.
-        const qreal grund = hoehe > 0 ? w / gw : std::max(w / gw, kMinDiagramm);
-        //  Ganze Pixel: Bild und Zeile gleich hoch, die Ansicht kopiert es dann ohne Skalieren.
-        const qreal h = hoehe > 0 ? std::max<qreal>(1, std::round(gh * grund))
-                                  : diagrammHoehe(d, grund, zoom ? zoom->value(i, 1) : 1);
+        const DiagrammMass m = diagrammMass(doc, d, breite, hoehe, zoom ? zoom->value(i, 1) : 1);
         QTextCursor c(d.block);
         c.setPosition(d.block.position() + 1, QTextCursor::KeepAnchor);
         QTextImageFormat f = c.charFormat().toImageFormat();
-        if (!f.isValid() || (f.width() == w && f.height() == h && f.property(kDiagrammGrund).toReal() == grund)) continue;
-        f.setWidth(w);
-        f.setHeight(h);
-        f.setProperty(kDiagrammGrund, grund);
+        if (!f.isValid()
+            || (f.width() == m.breite && f.height() == m.hoehe && f.property(kDiagrammGrund).toReal() == m.grund))
+            continue;
+        f.setWidth(m.breite);
+        f.setHeight(m.hoehe);
+        f.setProperty(kDiagrammGrund, m.grund);
         c.setCharFormat(f);
     }
 }

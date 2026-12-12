@@ -170,6 +170,10 @@ inline constexpr qreal kMaxDiagrammHoehe = 640;
 qreal diagrammHoehe(const DiagrammBild& d, qreal grund, qreal zoom);
 // Vor dem Auslegen (Qt kuerzte nur die Breite); die Ansicht (ohne `hoehe`) schrumpft nur bis `kMinDiagramm`.
 inline constexpr qreal kMinDiagramm = 0.75;
+struct DiagrammMass {
+    qreal breite = 0, hoehe = 0, grund = 0;
+};
+DiagrammMass diagrammMass(const RenderedDocument& doc, const DiagrammBild& d, qreal breite, qreal hoehe, qreal zoom);
 void diagrammeEinpassen(RenderedDocument& doc, qreal breite, qreal hoehe = 0, const QHash<int, qreal>* zoom = nullptr,
                         int nur = -1);
 
