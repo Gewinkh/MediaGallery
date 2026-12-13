@@ -150,10 +150,7 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Smooth motion (software mode)**: Scrolling and other motion now advance in even steps synchronized with the screen. Wheel input reacts about 7 ms sooner on fast systems. Frame rate settings now offer only rates that divide the screen's refresh rate, avoiding uneven motion at lower rates.
-- **Improvement**: **Image editor**: Zooming images with many notes is now much smoother. With 50 notes, the image follows each wheel step within about 20 ms instead of up to 250 ms. Zooming text notes no longer uses excessive memory, saving about 1 GB with 50 notes. Drawings are briefly softened during zooming and become sharp again shortly after.
-- **Improvement**: **Markdown**: Mermaid diagrams now resize with the text while dragging the split divider and are sharp immediately after releasing it. Zooming keeps the point under the mouse fixed, allows twice the previous maximum zoom and updates the diagram frame immediately. Large diagrams with dotted lines also render about 20 % faster.
-- **Fix**: **Markdown**: Reduced the dark horizontal line appearing when zooming tall Mermaid diagrams. Formula brackets now align correctly around matrices and cases, both on screen and in PDF export. The feet of square brackets also align correctly.
+- **Improvement**: **Smooth motion (software mode)**: Scrolling stays evenly paced at lower frame rates. Thumbnails and PDF pages that finish loading during scrolling now appear with the next regular frame instead of triggering extra frames. At 48 Hz, this reduces the frames reaching the screen from about 70 to 50 per second.
 
 ---
 

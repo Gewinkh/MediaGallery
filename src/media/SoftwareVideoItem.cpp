@@ -1,5 +1,7 @@
 #include "media/SoftwareVideoItem.h"
 
+#include "app/FrameClock.h"
+
 #include "media/VideoFrameRgb.h"
 
 #include <QCoreApplication>
@@ -52,6 +54,7 @@ struct SoftwareVideoItem::Stand {
             o->m_groesse = bild.size();
             o->m_bild = std::move(bild);
             o->m_neu = true;
+            FrameClock::instance().dringend();
             o->update();
         }, Qt::QueuedConnection);
     }

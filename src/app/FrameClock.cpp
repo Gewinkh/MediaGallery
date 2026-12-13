@@ -57,20 +57,15 @@ void FrameClock::attach(QQuickWindow* w) {
         //  Nach jeder Uebergabe ein Bild anfordern: Wayland liefert es erst mit dem Rueckruf des Compositors.
         //  Unter dem Schirmtakt nur bis zur ersten Phase, sonst kostete jedes uebersprungene Bild einen leeren Lauf.
         connect(w, &QQuickWindow::frameSwapped, this, [this] {
+            m_getickt = m_eingabe = m_dringend = false;
             if (!isRunning() || (m_k > 1 && m_gerastet) || !m_fenster || m_ungetaktet) return;
             m_wartet = true;
             if (m_k == 1) {
                 //  Den naechsten Stand rechnen, waehrend der Compositor zeigt: am Rueckruf bleibt nur das Zeichnen.
                 //  Erst am Rueckruf gerechnet verpasste die Galerie bei ~1 Periode Arbeit jedes zweite Bild.
                 m_vorziehen = true;
-                QMetaObject::invokeMethod(this, [this] {
-                    if (!m_vorziehen || !isRunning()) return;
-                    m_vorziehen = false;
-                    //  Nie mehr als zwei Perioden vor der Wanduhr, falls Rueckrufe schneller kaemen als der Schirm.
-                    if (double(m_n + 1) > std::floor((jetzt() - m_t0) / m_periode) + 2) return;
-                    m_vorgezogen = true;
-                    schritt(m_n + 1);
-                }, Qt::QueuedConnection);
+                m_nochmal = false;
+                QMetaObject::invokeMethod(this, [this] { vorziehen(); }, Qt::QueuedConnection);
             }
             m_fenster->requestUpdate();
         });
@@ -111,6 +106,7 @@ void FrameClock::applyScreenRate(double hz) {
         m_gerastet = false;
     }
     m_periode = periode;
+    nachholen();
     if (m_software != m_installiert) {
         m_installiert = m_software;
         if (m_software) install();
@@ -119,11 +115,40 @@ void FrameClock::applyScreenRate(double hz) {
     emit changed();
 }
 
+void FrameClock::vorziehen() {
+    if (!m_vorziehen || !isRunning()) return;
+    //  Eine Eingabe seit dem Einreihen startet ihre Animation selbst erst eingereiht: einmal nachreihen, sonst liefe
+    //  der Schritt ohne sie, das Bild bliebe leer und wartete auf den Wecker (zwei Perioden verpasst).
+    if (m_nochmal) {
+        m_nochmal = false;
+        QMetaObject::invokeMethod(this, [this] { vorziehen(); }, Qt::QueuedConnection);
+        return;
+    }
+    m_vorziehen = false;
+    //  Nie mehr als zwei Perioden vor der Wanduhr, falls Rueckrufe schneller kaemen als der Schirm.
+    if (double(m_n + 1) > std::floor((jetzt() - m_t0) / m_periode) + 2) return;
+    m_vorgezogen = true;
+    schritt(m_n + 1);
+}
+
 bool FrameClock::eventFilter(QObject* o, QEvent* e) {
-    if (e->type() == QEvent::UpdateRequest && o == m_fenster && isRunning() && !m_ungetaktet) {
+    if (o == m_fenster && e->isInputEvent()) {
+        if (m_vorziehen) m_nochmal = true;
+        m_eingabe = true;
+    }
+    if (e->type() == QEvent::UpdateRequest && o == m_fenster && isRunning()) {
         const bool gepaced = m_wartet;
-        m_wartet = false;
-        takt(gepaced, false);
+        if (!m_ungetaktet) {
+            m_wartet = false;
+            takt(gepaced, false);
+        }
+        //  Unter dem Schirmtakt bis zum naechsten Tick warten, was weder Tick noch Eingabe angestossen hat (fertige
+        //  Vorschaubilder, PDF-Seiten): sonst zeigte es ein eigenes Bild zwischen zwei Ticks. Auch am eigenen
+        //  Rueckruf ohne Schritt: das Rasten ist oben getan, zeichnen wuerde nur solcher Inhalt.
+        if (m_k > 1 && !m_getickt && !m_eingabe && !m_dringend) {
+            m_aufgeschoben = true;
+            return true;
+        }
     }
     return QAnimationDriver::eventFilter(o, e);
 }
@@ -153,8 +178,16 @@ void FrameClock::takt(bool gepaced, bool wecker) {
 void FrameClock::schritt(qint64 n) {
     m_n = n;
     m_ms = m_basis + std::llround(double(m_n) * m_periode);
+    m_getickt = true;
     advance();
+    nachholen();
     wecken();
+}
+
+void FrameClock::nachholen() {
+    if (!m_aufgeschoben) return;
+    m_aufgeschoben = false;
+    if (m_fenster) m_fenster->update();
 }
 
 void FrameClock::wecken() {
@@ -188,4 +221,5 @@ void FrameClock::stop() {
     m_wartet = false;
     m_vorziehen = false;
     QAnimationDriver::stop();
+    nachholen();
 }

@@ -30,6 +30,8 @@ public:
     int skip() const { return m_k; }
     double periodMs() const { return m_periode; }
     bool applies() const { return m_software; }
+    // Das naechste Bild nie bis zum Tick aufschieben (Videobilder): sie haben ihren eigenen Takt.
+    void dringend() { m_dringend = true; }
 
     bool eventFilter(QObject* o, QEvent* e) override;
     qint64 elapsed() const override { return m_ms; }
@@ -45,9 +47,11 @@ private:
     FrameClock();
     void schirmFolgen();
     void anwenden();
+    void vorziehen();
     void takt(bool gepaced, bool wecker);
     void schritt(qint64 n);
     void wecken();
+    void nachholen();
     double jetzt() const { return m_uhr.nsecsElapsed() / 1e6; }
 
     QPointer<QQuickWindow> m_fenster;
@@ -69,6 +73,11 @@ private:
     bool m_gerastet = false;
     bool m_wartet = false;
     bool m_vorziehen = false;
+    bool m_nochmal = false;
     bool m_vorgezogen = false;
     bool m_ungetaktet = false;
+    bool m_getickt = false;
+    bool m_eingabe = false;
+    bool m_dringend = false;
+    bool m_aufgeschoben = false;
 };
