@@ -8,7 +8,7 @@ import "../common"
 // Cover - das bräuchte ID3-Auswertung; stattdessen ein gezeichneter Verlauf mit Notensymbol.
 Item {
     id: view
-    objectName: "audioPlayerView"     // Griff für tests/bench
+    objectName: "audioPlayerView"     // Griff für Tests
 
     signal backRequested()
 

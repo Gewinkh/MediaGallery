@@ -38,6 +38,26 @@ refresh rate, so "(max)" marks that one, not the highest mode the monitor could 
 Workaround: to save power on a fast screen with the graphics card, lower the
 monitor's refresh rate in the system settings.
 
+**With a lowered frame rate in software mode, the first step after scrolling starts from rest is sometimes uneven.**
+Why: the desktop (on KDE, KWin, which puts every window's frames on the screen) sometimes
+shows the first frame after a pause about two and a half refreshes after it has taken the
+frame and signalled the app to go on, instead of about one. This delay is the
+desktop's: the app has already delivered the frame, gets no word of when it appears, and so
+cannot even out the step that follows: up to one uneven step each time scrolling starts
+from rest.
+Workaround: none in the app.
+
+**In software mode, slow scrolling one wheel notch at a time occasionally shows a late frame.**
+Why: in the pause between two notches the system lowers the processor's speed to save power,
+so the first frames after the next notch take up to twice as long to draw (up to about 5
+instead of 2.5 ms); when the desktop's signal for the next frame also comes late,
+one of them can miss its refresh. The app's own frame timing plays no part in it.
+This is the system's normal power saving, and the app deliberately does not keep the
+processor fast between inputs, which would cost extra power.
+Workaround: the *Performance* power profile keeps the processor fast; with the automatic
+frame rate, slow scrolling there showed no late frames in the tested views on the laptop's
+144 Hz screen.
+
 **On Linux, videos are decoded by the processor, not the graphics card.**
 Why: on laptops with two graphics chips the graphics card's decoder could hang
 and freeze the app. It uses about as much battery; a 4K video takes most of one
@@ -48,7 +68,7 @@ before starting the app to use the graphics card again.
 **In software graphics mode a video costs more processor time.**
 Why: Qt's video output draws only through the graphics card and stays black in
 software mode, so the app converts and scales every frame itself: a Full HD video
-takes about 20 % of one core more than in OpenGL mode `[VID-19]`. If
+takes about 20 % of one core more than in OpenGL mode. If
 the conversion falls behind, frames are skipped, the sound keeps its pace.
 Workaround: choose OpenGL or Vulkan in *Settings ▸ General*.
 
@@ -443,9 +463,9 @@ needs 14-18 ms per step to re-wrap and draw the visible lines on a 1920-pixel
 screen, close to a whole frame at 60 Hz. Up to 6 of 40 steps get no picture of
 their own; the very first movement of a drag also prepares the letter shapes
 once (about 20 ms). The picture always shows the newest wrap, and no pause
-follows the drag `[TXT-107]`.
+follows the drag.
 Not tried yet: the Vulkan backend, the laptop panel at 125 % scale, a drag with
-the real mouse (the measurement moves the divider itself), Windows and macOS.
+the real mouse, Windows and macOS.
 
 **Structural checking stops at 4 MB.**
 Why: the pass runs in the window's own thread, and checking a very large file on
@@ -633,8 +653,8 @@ so its labels stay readable; the rest is reached by dragging it or by zooming ou
 with `Ctrl+wheel`. Zooming in grows the diagram's frame up to 640 pixels high and
 moves the text below it; the zoom is forgotten when another file opens. The picture
 is drawn when it first scrolls into view (about 10 ms once) and kept, about
-4 MB for a full-width diagram, until the file is closed `[TXT-108]`; each zoom or
-drag step draws it again `[TXT-109]`. While the
+4 MB for a full-width diagram, until the file is closed; each zoom or
+drag step draws it again. While the
 divider is dragged, the diagram keeps its old picture, stretched, and is redrawn
 sharp a moment after the drag stops. In a PDF a diagram taller than a page is
 shrunk to fit one page and starts on a new page.

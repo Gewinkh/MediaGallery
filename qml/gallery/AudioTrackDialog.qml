@@ -11,7 +11,7 @@ Dialog {
     anchors.centerIn: Overlay.overlay
     standardButtons: Dialog.NoButton
     title: App.uiText(App.language, "AudioTrackChooseTitle")
-    objectName: "audioTrackDialog"          // Griff für tests/bench
+    objectName: "audioTrackDialog"          // Griff für Tests
 
     property string source: ""
     property var    tracks: []

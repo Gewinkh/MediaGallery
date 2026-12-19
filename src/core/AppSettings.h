@@ -134,6 +134,8 @@ public:
     void setMarkdownDiagramsCurved(bool v);
     int  frameRate() const;  // Bildrate in Hz, 0 = die des Schirms
     void setFrameRate(int hz);
+    double scrollSpeed() const;  // Faktor auf die Schrittweite von Rad und Touchpad, 1 = Vorgabe ("2x")
+    void setScrollSpeed(double faktor);
 
     bool optionsVisible() const override;
     void setOptionsVisible(bool v) override;

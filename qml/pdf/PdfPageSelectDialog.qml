@@ -478,29 +478,7 @@ Item {
                             }
                         }
 
-                            NumberAnimation {
-                                id: listScroll
-                                target: pdfList; property: "contentY"
-                                duration: 180; easing.type: Easing.OutCubic
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                acceptedButtons: Qt.NoButton
-                                z: 2
-                                onWheel: function(wheel) {
-                                    var maxY = Math.max(0, pdfList.contentHeight - pdfList.height)
-                                    if (maxY <= 0) { wheel.accepted = true; return }
-                                    var raw = (wheel.angleDelta.y !== 0)
-                                              ? (wheel.angleDelta.y / 120) * (pdfList.height * 0.5)
-                                              : wheel.pixelDelta.y * 1.6
-                                    var base = listScroll.running ? listScroll.to : pdfList.contentY
-                                    var tgt = Math.max(0, Math.min(base - raw, maxY))
-                                    listScroll.from = pdfList.contentY
-                                    listScroll.to = tgt
-                                    listScroll.restart()
-                                    wheel.accepted = true
-                                }
-                            }
+                            SmoothWheelArea { flickable: pdfList; stepFactor: 0.5 }
                         }
                     }
                 }
@@ -657,29 +635,7 @@ Item {
                                 }
                             }
 
-                            NumberAnimation {
-                                id: gridScroll
-                                target: pageGrid; property: "contentY"
-                                duration: 180; easing.type: Easing.OutCubic
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                acceptedButtons: Qt.NoButton
-                                z: 2
-                                onWheel: function(wheel) {
-                                    var maxY = Math.max(0, pageGrid.contentHeight - pageGrid.height)
-                                    if (maxY <= 0) { wheel.accepted = true; return }
-                                    var raw = (wheel.angleDelta.y !== 0)
-                                              ? (wheel.angleDelta.y / 120) * (pageGrid.height * 0.45)
-                                              : wheel.pixelDelta.y * 1.6
-                                    var base = gridScroll.running ? gridScroll.to : pageGrid.contentY
-                                    var tgt = Math.max(0, Math.min(base - raw, maxY))
-                                    gridScroll.from = pageGrid.contentY
-                                    gridScroll.to = tgt
-                                    gridScroll.restart()
-                                    wheel.accepted = true
-                                }
-                            }
+                            SmoothWheelArea { flickable: pageGrid }
 
                             ScrollBar {
                                 id: pageVsb
@@ -949,29 +905,7 @@ Item {
                 }
             }
 
-            NumberAnimation {
-                id: cGridScroll
-                target: grid; property: "contentY"
-                duration: 180; easing.type: Easing.OutCubic
-            }
-            MouseArea {
-                anchors.fill: parent
-                acceptedButtons: Qt.NoButton
-                z: 2
-                onWheel: function(wheel) {
-                    var maxY = Math.max(0, grid.contentHeight - grid.height)
-                    if (maxY <= 0) { wheel.accepted = true; return }
-                    var raw = (wheel.angleDelta.y !== 0)
-                              ? (wheel.angleDelta.y / 120) * (grid.height * 0.45)
-                              : wheel.pixelDelta.y * 1.6
-                    var base = cGridScroll.running ? cGridScroll.to : grid.contentY
-                    var tgt = Math.max(0, Math.min(base - raw, maxY))
-                    cGridScroll.from = grid.contentY
-                    cGridScroll.to = tgt
-                    cGridScroll.restart()
-                    wheel.accepted = true
-                }
-            }
+            SmoothWheelArea { flickable: grid }
         }
     }
 

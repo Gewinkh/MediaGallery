@@ -318,7 +318,7 @@ Item {
         }
 
         // Strg+Z / Strg+Y: die Transliteration muss STILLHALTEN. Ein Undo stellt den lateinischen Stand her,
-        // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos (`bench_translitundo`).
+        // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos.
         function _guardedUndo() {
             edit._trGuard = true
             edit.undo()

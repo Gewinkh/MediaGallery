@@ -29,7 +29,7 @@ const Maschine& maschine();
 Weg gewaehlt();
 const char* wegName(Weg w);
 
-//  „linux / x86-64 / sse2+avx2 -> asm-avx2" - fuer Pruefstand, Treiber und Log.
+//  „linux / x86-64 / sse2+avx2 -> asm-avx2" - fuer Tests und Log.
 QString bericht();
 
 }  // namespace mg::simd

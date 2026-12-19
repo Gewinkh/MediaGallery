@@ -163,7 +163,7 @@ Item {
             enabled: g.active
             target: null
             // BEIDE Achsen freigeben, obwohl nur eine gemeint ist: mit `xAxis.enabled: false` wird der Handler nie
-            // `active`, ein Zug am senkrechten Lineal blieb wirkungslos (`bench_docxruler`). `target: null`,
+            // `active`, ein Zug am senkrechten Lineal blieb wirkungslos. `target: null`,
             // ausgewertet wird nur die eigene Achse - gegen den aktuellen Maßstab, mit dem Versatz vom Anfassen.
             onActiveChanged: {
                 if (!gDrag.active) {

@@ -58,7 +58,7 @@ Dialog {
                 elide: Text.ElideRight
             }
 
-            //  Name und Methode bleiben die der früheren Reiterleiste: `bench_shell de` schaltet darüber die Seite.
+            //  Name und Methode bleiben die der früheren Reiterleiste: Tests schalten darüber die Seite.
             Column {
                 id: nav
                 objectName: "settingsTabBar"

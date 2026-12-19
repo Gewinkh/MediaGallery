@@ -38,8 +38,8 @@ public:
 
     void process(float* samples, int frames);
 
-    // Die zuletzt anliegende Absenkung je Band (dB, nie positiv) - fuer Test
-    // und Pruefstand; im Abspielweg wird sie nicht gebraucht.
+    // Die zuletzt anliegende Absenkung je Band (dB, nie positiv) - fuer Tests;
+    // im Abspielweg wird sie nicht gebraucht.
     std::array<double, kBands> reductionDb() const;
 
 signals:

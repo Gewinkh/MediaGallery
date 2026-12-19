@@ -5,14 +5,13 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QTextLayout>
-#include <QVariantAnimation>
 #include <algorithm>
 #include <memory>
 #include <vector>
 
 #include "editor/MarkdownView.h"
 
-// MarkdownToc - Inhaltsverzeichnis neben der gerenderten Markdown-Ansicht: EIN Item, eine Handvoll Knoten, eigene Rolle.
+// MarkdownToc - Inhaltsverzeichnis neben der gerenderten Markdown-Ansicht: EIN Item, eine Handvoll Knoten.
 namespace mg::editor {
 
 // Der Abschnitt, in dem `oben` liegt: letzte Ueberschrift mit y <= oben, -1 davor. `ys` aufsteigend.
@@ -31,7 +30,10 @@ class MarkdownToc : public QQuickItem {
     Q_PROPERTY(QColor lineColor READ lineColor WRITE setLineColor NOTIFY lookChanged)
     Q_PROPERTY(int count READ count NOTIFY entriesChanged)
     Q_PROPERTY(int active READ active NOTIFY activeChanged)
-    Q_PROPERTY(qreal scroll READ scroll NOTIFY scrollChanged)
+    //  Namen wie beim Flickable: `SmoothWheelArea` rollt die Spalte wie jede andere Flaeche.
+    Q_PROPERTY(qreal contentY READ scroll WRITE rollen NOTIFY scrollChanged)
+    Q_PROPERTY(qreal contentHeight READ contentHeight NOTIFY contentHeightChanged)
+    Q_PROPERTY(qreal headHeight READ headHeight NOTIFY contentHeightChanged)
 
 public:
     explicit MarkdownToc(QQuickItem* parent = nullptr);
@@ -51,6 +53,8 @@ public:
     int count() const { return int(m_eintraege.size()); }
     int active() const { return m_aktiv; }
     qreal scroll() const { return m_scroll; }
+    qreal contentHeight() const { return m_hoehe + m_kopfHoehe; }
+    qreal headHeight() const { return m_kopfHoehe; }
     //  Fuer Pruefungen: Eintrag unter einem Punkt des Items, -1 daneben.
     Q_INVOKABLE int entryAt(qreal x, qreal y) const;
     QString shownTitle() const { return m_dokTitel.isEmpty() ? m_title : m_dokTitel; }
@@ -62,13 +66,15 @@ signals:
     void entriesChanged();
     void activeChanged();
     void scrollChanged();
+    void contentHeightChanged();
+    //  Die Liste stellt sich selbst um: eine laufende Radbewegung endet.
+    void jumped();
     //  Klick auf einen Eintrag: Dokumentstelle der Ueberschrift.
     void activated(int position);
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
     void geometryChange(const QRectF& neu, const QRectF& alt) override;
-    void wheelEvent(QWheelEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void hoverMoveEvent(QHoverEvent* e) override;
@@ -101,7 +107,6 @@ private:
     QString m_title;
     QString m_dokTitel;           // einziges H1 der Datei ersetzt `m_title`
     qreal m_kopfHoehe = 0;        // Titelzeilen bis zur Liste
-    QVariantAnimation m_rad;
     QColor m_textColor, m_mutedColor, m_lineColor;
     QFont m_schrift, m_kopfSchrift, m_titelSchrift;
     std::unique_ptr<QTextLayout> m_kopf;

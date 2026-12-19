@@ -14,7 +14,7 @@ namespace mg::simd {
 void skaliereBilinear(const quint32* src, int sw, int sh, qsizetype srcStride, quint32* dst, int w, int h,
                       qsizetype dstStride, double sx, double sy, int ox, int oy);
 
-//  Die Zeilen-Kerne, offen fuer Treiber und Pruefstand. Waagrecht: out[i] mischt row[x0[i]] und row[x1[i]] mit fx[i];
+//  Die Zeilen-Kerne, offen fuer Tests. Waagrecht: out[i] mischt row[x0[i]] und row[x1[i]] mit fx[i];
 //  AVX2 verlangt x1[i] == x0[i] + 1 (liest das Paar am Stueck), skaliereBilinear nimmt bei einspaltiger Quelle plain.
 using ZeileWaag = void (*)(const quint32* row, const qint32* x0, const qint32* x1, const quint16* fx, int n,
                            quint32* out);

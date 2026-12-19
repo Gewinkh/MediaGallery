@@ -119,7 +119,7 @@ VerweisZiel verweisZiel(const Dokument& d, uint32_t verweis, const QString& quel
     const QUrl url = QUrl::fromLocalFile(quelle).resolved(QUrl(roh));
     const QString schema = url.scheme().toLower();
     if (schema == u"http" || schema == u"https" || schema == u"mailto" || schema == u"ftp") return { url };
-    //  Ohne Quelle (Pruefstand, Vorschau aus dem Speicher) zaehlt nur das reine `#ziel` als dieselbe Datei.
+    //  Ohne Quelle (Test, Vorschau aus dem Speicher) zaehlt nur das reine `#ziel` als dieselbe Datei.
     if (!roh.startsWith(u'#')) {
         if (!url.isLocalFile()) return {};
         const QString pfad = QDir::cleanPath(url.toLocalFile());

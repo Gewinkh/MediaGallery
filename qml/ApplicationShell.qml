@@ -217,7 +217,7 @@ ApplicationWindow {
                       verticalCenter: parent.verticalCenter }
             height: parent.height
             spacing: 2
-            //  Namen sind Griffe fuer `bench_shell tb`.
+            //  Namen sind Griffe fuer Tests.
             PaneMenuBtn { objectName: "menuBtnFile"; label: App.menuFileText;  folder: false; visible: !paneArea.split }
             MenuBtn { objectName: "menuBtnView"; label: App.menuViewText;      menu: viewMenu }
             MenuBtn { objectName: "menuBtnSettings"; label: App.menuSettingsText;  onClicked: shell.openSettings() }
@@ -269,7 +269,7 @@ ApplicationWindow {
 
     Item {
         id: paneArea
-        objectName: "paneArea"      // Griff für tests/bench
+        objectName: "paneArea"      // Griff für Tests
         anchors.fill: parent
 
         readonly property bool split: App.paneCount > 1

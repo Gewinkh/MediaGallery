@@ -159,7 +159,7 @@ public:
 
     // Ein atomarer Schreibzugriff - darf bei jedem Rollschritt kommen.
     Q_INVOKABLE void setFocusPage(int docId, int page);
-    //  Nur zum Nachsehen (Pruefstand): welche Seite zuletzt gemeldet wurde.
+    //  Nur zum Nachsehen (Tests): welche Seite zuletzt gemeldet wurde.
     Q_INVOKABLE int  focusPage(int docId) const;
 
     //  Grundton der ersten gerechneten Seite; ungueltig, solange keine da ist.

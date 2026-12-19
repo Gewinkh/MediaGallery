@@ -612,7 +612,7 @@ FocusScope {
 
                 ScrollableBar {
                     id: headRightBar
-                    objectName: "headRight"     // Griff fuer tests/bench
+                    objectName: "headRight"     // Griff fuer Tests
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     height: 30

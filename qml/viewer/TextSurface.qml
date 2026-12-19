@@ -120,7 +120,7 @@ Item {
         const e = editor.positionToRectangle(editor.selectionEnd)
         const verdeckt = Math.max(a.x, e.x) - flick.contentX > findBar.x - flick.x
         const frei = Math.max(3 * a.height, verdeckt ? findBar.y + findBar.height - flick.y + 2 * a.height : 0)
-        scrollAnim.stop()
+        rad.motion.stop()
         flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, a.y - frei))
     }
     function _findNext(rueckwaerts) {
@@ -427,16 +427,8 @@ Item {
             if (root._haltZeile >= 0) { root._zeigeZeile(root._haltZeile); return }
             const kante = ab - 0.5 + editor.y + editor.topPadding
             if (flick.contentY < kante) return
-            //  Eine laufende Radanimation schriebe im naechsten Bild ihre alte Bahn: das Ziel wandert mit.
-            if (scrollAnim.running) {
-                const ziel = scrollAnim.to >= kante ? scrollAnim.to + um : scrollAnim.to
-                flick.contentY += um
-                scrollAnim.from = flick.contentY
-                scrollAnim.to = ziel
-                scrollAnim.restart()
-                return
-            }
-            flick.contentY += um
+            //  Eine laufende Radbewegung schriebe im naechsten Bild ihre alte Bahn: das Ziel wandert mit.
+            rad.motion.shift(um, rad.motion.to >= kante)
         }
     }
     Connections {
@@ -803,7 +795,7 @@ Item {
             }
 
             // Strg+Z / Strg+Y: die Transliteration muss STILLHALTEN. Ein Undo stellt den lateinischen Stand her,
-            // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos (`bench_translitundo`).
+            // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos.
             function _guardedUndo() {
                 editor._trGuard = true
                 editor.undo()
@@ -1177,50 +1169,17 @@ Item {
         Timer { id: toastTimer; interval: 3500; onTriggered: toast.visible = false }
     }
 
-    NumberAnimation {
-        id: scrollAnim
-        target: flick; property: "contentY"
-        duration: 180; easing.type: Easing.OutCubic
-    }
-    NumberAnimation {
-        id: scrollAnimX
-        target: flick; property: "contentX"
-        duration: 180; easing.type: Easing.OutCubic
-    }
-    MouseArea {
+    SmoothWheelArea {
+        id: rad
+        flickable: flick
+        parent: root
         anchors.fill: flick
-        acceptedButtons: Qt.NoButton
-        onWheel: (wheel) => {
-            //  Umschalt+Rad und das seitliche Rad des Touchpads rollen waagrecht; mit Umschalt Rad runter = nach links (Nutzerwunsch).
-            const quer = (wheel.modifiers & Qt.ShiftModifier)
-                         || Math.abs(wheel.angleDelta.x) + Math.abs(wheel.pixelDelta.x)
-                            > Math.abs(wheel.angleDelta.y) + Math.abs(wheel.pixelDelta.y)
-            if (quer) {
-                const maxX = Math.max(0, flick.contentWidth - flick.width)
-                const dx = wheel.angleDelta.x !== 0 || wheel.pixelDelta.x !== 0
-                const winkel = dx ? wheel.angleDelta.x : wheel.angleDelta.y
-                const pixel = dx ? wheel.pixelDelta.x : wheel.pixelDelta.y
-                const rawX = ((wheel.modifiers & Qt.ShiftModifier) ? -1 : 1)
-                             * (winkel !== 0 ? (winkel / 120) * (flick.width * 0.25) : pixel * 1.6)
-                const baseX = scrollAnimX.running ? scrollAnimX.to : flick.contentX
-                scrollAnimX.from = flick.contentX
-                scrollAnimX.to = Math.max(0, Math.min(baseX - rawX, maxX))
-                if (maxX > 0) scrollAnimX.restart()
-                wheel.accepted = true
-                return
-            }
+        z: 0
+        stepFactor: 0.5
+        crossFactor: 0.25
+        intercept: function (wheel) {
             root._haltLoesen()
-            var maxY = Math.max(0, flick.contentHeight - flick.height)
-            if (maxY <= 0) { wheel.accepted = true; return }
-            var raw = (wheel.angleDelta.y !== 0)
-                      ? (wheel.angleDelta.y / 120) * (flick.height * 0.5)
-                      : wheel.pixelDelta.y * 1.6
-            var base = scrollAnim.running ? scrollAnim.to : flick.contentY
-            var tgt = Math.max(0, Math.min(base - raw, maxY))
-            scrollAnim.from = flick.contentY
-            scrollAnim.to = tgt
-            scrollAnim.restart()
-            wheel.accepted = true
+            return false
         }
     }
 }

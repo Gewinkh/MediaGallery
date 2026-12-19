@@ -39,8 +39,7 @@ qsizetype findeErstes(const char16_t* p, qsizetype n, char16_t a, char16_t b);
 qsizetype findeErstesDrei(const char16_t* p, qsizetype n,
                           char16_t a, char16_t b, char16_t c);
 
-//  Offen, damit der Treiber sie gegeneinander haelt und der Pruefstand jede
-//  einzeln misst.
+//  Offen, damit Tests sie gegeneinander halten und jede einzeln messen.
 qsizetype findeErstesPlain(const char16_t* p, qsizetype n, char16_t a, char16_t b);
 qsizetype findeErstesDreiPlain(const char16_t* p, qsizetype n,
                                char16_t a, char16_t b, char16_t c);

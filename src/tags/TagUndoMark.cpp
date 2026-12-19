@@ -12,7 +12,7 @@ namespace {
 
 //  Ab hier wird ein Name gekuerzt. 14 Zeichen sind die Grenze, ab der eine
 //  Marke mit Pfad in der rund 280 px breiten Seitenleiste nicht mehr aufgeht
-//  (11 px Schrift, gemessen an `bench_tagpanel`).
+//  (11 px Schrift, gemessen).
 constexpr int kMaxName = 14;
 
 QString letter(Thing t) {

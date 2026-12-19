@@ -590,8 +590,8 @@ nothing in `src/`, `qml/` or `main.cpp` refers to Qt WebEngine. A build or
 distribution of MediaGallery therefore no longer carries the Qt WebEngine or
 Chromium obligations listed below.
 
-The development tree does not link Qt WebEngine either: the last test bench that
-did was deleted on 2026-11-25.
+The development tree does not link Qt WebEngine either: the last test program
+that did was deleted on 2026-11-25.
 
 Entries as they stood before the removal:
 

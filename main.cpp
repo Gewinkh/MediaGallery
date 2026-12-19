@@ -304,7 +304,7 @@ int main(int argc, char* argv[]) {
     qmlRegisterSingletonInstance("MediaGallery", 1, 0, "Docx",      &docx);
     qmlRegisterSingletonInstance("MediaGallery", 1, 0, "Editor",    &editor);
 
-    // Dieselbe Liste nutzt bench_shell.
+    // Dieselbe Liste nutzen die Testprogramme.
     mg::registerQmlTypes();
     qmlRegisterSingletonInstance("MediaGallery", 1, 0, "Audio",     &audio);
     qmlRegisterSingletonInstance("MediaGallery", 1, 0, "Translit",  &translit);

@@ -34,6 +34,8 @@
 #include <QSize>
 #include <QPoint>
 #include <QTimer>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QWheelEvent>
 #include <QGuiApplication>
 #include <QFontDatabase>
@@ -1479,6 +1481,20 @@ bool AppController::markdownDiagramsCurved() const { return AppSettings::instanc
 void AppController::setMarkdownDiagramsCurved(bool curved) {
     AppSettings::instance().setMarkdownDiagramsCurved(curved);
     m_settings.sync();
+}
+
+qreal AppController::windowRatio(QObject* item) const {
+    const auto* i = qobject_cast<QQuickItem*>(item);
+    return i && i->window() ? i->window()->effectiveDevicePixelRatio() : 1.0;
+}
+
+qreal AppController::scrollSpeed() const { return AppSettings::instance().scrollSpeed(); }
+
+void AppController::setScrollSpeed(qreal faktor) {
+    if (qFuzzyCompare(faktor, scrollSpeed())) return;
+    AppSettings::instance().setScrollSpeed(faktor);
+    m_settings.sync();
+    emit scrollSpeedChanged();
 }
 
 int AppController::frameRate() const { return FrameClock::instance().wanted(); }

@@ -245,8 +245,8 @@ Item {
     //  Zeile bleibt, wo sie ist - sonst spraenge die Ansicht bei jedem Schritt.
     function zeigeZelle(zeile, spalte) {
         if (zeile < 0) return
-        rollAnim.stop()
-        rollAnimX.stop()
+        rad.motion.stop()
+        rad.crossMotion.stop()
         const y = zeile * root.rowHeight
         if (y < liste.contentY || y + root.rowHeight > liste.contentY + liste.height) {
             const maxY = Math.max(0, liste.contentHeight - liste.height)
@@ -596,7 +596,7 @@ Item {
     //  Repeater die Kachel weg und der Helfer stuerzt mit ihr ab (reproduziert).
     Item {
         id: kopfZug
-        objectName: "spaltenZiehgriff"      // Griff fuer tests/bench
+        objectName: "spaltenZiehgriff"      // Griff fuer Tests
         anchors { left: parent.left; right: parent.right; top: parent.top
                   leftMargin: root._nummernBreite }
         height: nummernLeiste.height + spaltenKopf.height
@@ -937,19 +937,6 @@ Item {
                                    Editor.gutterText.b, 0.25) }
     }
 
-    //  Rad wie im Rest der App: halbe Sichthoehe je Rastung, weich ueber 180 ms
-    //  (Qt gibt 60 px vor). Eine MouseArea ist zwingend - ein Flickable nimmt
-    //  Radereignisse vor jedem WheelHandler.
-    NumberAnimation {
-        id: rollAnim
-        target: liste; property: "contentY"
-        duration: 180; easing.type: Easing.OutCubic
-    }
-    NumberAnimation {
-        id: rollAnimX
-        target: flick; property: "contentX"
-        duration: 180; easing.type: Easing.OutCubic
-    }
     //  Auswahlrahmen und Eingabefeld: Geschwister der Flaeche (als Kind waeren die
     //  Koordinaten doppelt versetzt), ohne Zeigerhelfer - einer verdeckte die
     //  waagerechte Bildlaufleiste.
@@ -991,7 +978,7 @@ Item {
         //  Nur beim Bearbeiten sichtbar - unsichtbar nimmt es weder Taste noch Klick.
         TextField {
             id: zellEditor
-            objectName: "zellEditor"     // Griff fuer tests/bench
+            objectName: "zellEditor"     // Griff fuer Tests
             visible: root.bearbeitet
             x: root._zelleX(root.selColumn)
             y: root.selRow * root.rowHeight - liste.contentY
@@ -1175,7 +1162,7 @@ Item {
     //  Rechtsklick auf eine Zelle.
     Menu {
         id: zellMenue
-        objectName: "zellMenue"     // Griff fuer tests/bench
+        objectName: "zellMenue"     // Griff fuer Tests
         MenuItem {
             visible: root._bearbeitbar; height: visible ? implicitHeight : 0
             text: App.uiText(App.language, "TableEditCell")
@@ -1429,7 +1416,7 @@ Item {
 
     //  Zeigt beim Ziehen, wo die Kante landet.
     Rectangle {
-        objectName: "spaltenZiehlinie"      // Griff fuer tests/bench
+        objectName: "spaltenZiehlinie"      // Griff fuer Tests
         visible: root._ziehLinie >= 0
         x: root._ziehLinie - 1
         width: 2
@@ -1463,42 +1450,16 @@ Item {
         Timer { id: hinweisAus; interval: 1400; onTriggered: hinweis.opacity = 0 }
     }
 
-    MouseArea {
+    SmoothWheelArea {
+        id: rad
+        flickable: liste
+        crossFlickable: flick
+        parent: root
         anchors.fill: flick
-        //  KEINE Tasten: eine MouseArea, die sie annimmt, verschluckt sie fuer alles
-        //  darunter - mit `LeftButton` waren die Bildlaufleisten tot.
-        acceptedButtons: Qt.NoButton
         z: 4
-        onWheel: function (wheel) {
-            //  Waagerecht: Radneigung, Strg oder Umschalt. Strg ist hier frei -
-            //  die Tabelle kennt keine Zoomstufe; in der Galerie stellt dasselbe
-            //  Kuerzel die Kachelgroesse.
-            const waagerecht = wheel.angleDelta.x !== 0
-                               || (wheel.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))
-            if (waagerecht) {
-                const maxX = Math.max(0, flick.contentWidth - flick.width)
-                if (maxX <= 0) { wheel.accepted = true; return }
-                const rohX = (wheel.angleDelta.x !== 0 ? wheel.angleDelta.x
-                                                       : wheel.angleDelta.y) / 120
-                const basisX = rollAnimX.running ? rollAnimX.to : flick.contentX
-                rollAnimX.from = flick.contentX
-                //  Rad HOCH holt den rechten Teil herein - dieselbe Richtung wie
-                //  in `SmoothWheelArea` und wie in Browsern und Editoren.
-                rollAnimX.to = Math.max(0, Math.min(basisX + rohX * flick.width * 0.5, maxX))
-                rollAnimX.restart()
-                wheel.accepted = true
-                return
-            }
-            const maxY = Math.max(0, liste.contentHeight - liste.height)
-            if (maxY <= 0) { wheel.accepted = true; return }
-            const roh = (wheel.angleDelta.y !== 0)
-                        ? (wheel.angleDelta.y / 120) * (liste.height * 0.5)
-                        : wheel.pixelDelta.y * 1.6
-            const basis = rollAnim.running ? rollAnim.to : liste.contentY
-            rollAnim.from = liste.contentY
-            rollAnim.to = Math.max(0, Math.min(basis - roh, maxY))
-            rollAnim.restart()
-            wheel.accepted = true
-        }
+        stepFactor: 0.5
+        crossFactor: 0.5
+        //  Strg ist hier frei - die Tabelle kennt keine Zoomstufe.
+        crossModifiers: Qt.ControlModifier | Qt.ShiftModifier
     }
 }

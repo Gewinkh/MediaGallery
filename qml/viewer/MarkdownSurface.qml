@@ -401,6 +401,7 @@ Item {
 
     //  Ein Item fuer die ganze Spalte; ueber der Radflaeche, damit es selbst rollt, solange es laenger als sichtbar ist.
     MarkdownToc {
+        id: toc
         objectName: "markdownToc"
         visible: root._tocDa
         markdownView: view
@@ -414,6 +415,14 @@ Item {
         mutedColor: Editor.gutterText
         lineColor: root._termLine
         onActivated: function (position) { root._scrollTo(position) }
+        onJumped: tocRad.motion.stop()
+        SmoothWheelArea {
+            id: tocRad
+            flickable: toc
+            enabled: toc.contentHeight > toc.height
+            //  45 % der Liste unter dem Titel.
+            stepFactor: toc.height > 0 ? 0.45 * (toc.height - toc.headHeight) / toc.height : 0
+        }
     }
 
     BusyIndicator {

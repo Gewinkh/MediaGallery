@@ -730,7 +730,7 @@ Rectangle {
 
             Popup {
                 id: createPopup
-                objectName: "createPopup"   // fuer `bench_qmlscene`
+                objectName: "createPopup"   // Griff fuer Tests
                 y: plusBtn.height + 4
                 width: 260
                 padding: 12

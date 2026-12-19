@@ -95,6 +95,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool markdownTablesFull READ markdownTablesFull NOTIFY markdownTablesChanged)
     Q_PROPERTY(bool markdownDiagramsCurved READ markdownDiagramsCurved NOTIFY markdownDiagramsChanged)
     // Bildrate (Einstellungen -> Allgemein): gewaehlt (0 = Schirm), Schirmrate, wirksam, Stufen, nur Software
+    Q_PROPERTY(qreal scrollSpeed READ scrollSpeed WRITE setScrollSpeed NOTIFY scrollSpeedChanged)
     Q_PROPERTY(int frameRate READ frameRate NOTIFY frameRateChanged)
     Q_PROPERTY(int frameRateScreen READ frameRateScreen NOTIFY frameRateChanged)
     Q_PROPERTY(int frameRateEffective READ frameRateEffective NOTIFY frameRateChanged)
@@ -263,6 +264,10 @@ public:
     Q_INVOKABLE void setMarkdownTablesFull(bool full);
     bool markdownDiagramsCurved() const;
     Q_INVOKABLE void setMarkdownDiagramsCurved(bool curved);
+    //  Echte Skalierung des Fensters; `Screen.devicePixelRatio` meldet unter Wayland bei 1,25 glatt 2.
+    Q_INVOKABLE qreal windowRatio(QObject* item) const;
+    qreal scrollSpeed() const;
+    void setScrollSpeed(qreal faktor);
     int frameRate() const;
     int frameRateScreen() const;
     int frameRateEffective() const;
@@ -450,6 +455,7 @@ signals:
     void markdownTablesChanged();
     void markdownDiagramsChanged();
     void frameRateChanged();
+    void scrollSpeedChanged();
     void tagsChanged();
     void categoriesChanged();
 

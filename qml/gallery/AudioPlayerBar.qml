@@ -8,7 +8,7 @@ import "../common"
 // den Player besitzt. Der mittlere Block liegt ZWISCHEN den äußeren, damit der Fortschrittsbalken mittig bleibt.
 Rectangle {
     id: bar
-    objectName: "audioPlayerBar"      // Griff für tests/bench
+    objectName: "audioPlayerBar"      // Griff für Tests
 
     signal expandRequested()
 
@@ -320,7 +320,7 @@ Rectangle {
     //  es nur den Rahmen eines Popups.
     Popup {
         id: eqPopup
-        objectName: "audioEqPopup"    // Griff für tests/bench
+        objectName: "audioEqPopup"    // Griff für Tests
         padding: 12
         //  Höhe/Breite AUS dem Inhalt: sonst standen die unteren Knöpfe (Preset
         //  sichern/löschen) außerhalb des Fensters.

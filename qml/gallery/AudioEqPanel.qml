@@ -16,7 +16,7 @@ Item {
         acceptedButtons: Qt.AllButtons
         onWheel: function(w) { w.accepted = true }
     }
-    objectName: "audioEqPanel"        // Griff für tests/bench
+    objectName: "audioEqPanel"        // Griff für Tests
 
     // VERWALTEN (löschen, zurücksetzen, Reihenfolge) gibt es nur in den Einstellungen - am Player wäre es Ballast
     // und im Eifer schnell versehentlich getroffen. Pfeilknöpfe statt Ziehen: eine 24-px-Zeile trifft man schlecht.
@@ -200,7 +200,7 @@ Item {
             }
             SuppressorRow {
                 width: parent.width
-                reglerName: "denoiseLevel"     // Griff für tests/bench
+                reglerName: "denoiseLevel"     // Griff für Tests
                 text: App.uiText(App.language, "AudioDenoise")
                 an: Audio.denoiseEnabled
                 pegel: Audio.denoiseLevel
@@ -236,7 +236,7 @@ Item {
 
             ListView {
                 id: presetList
-                objectName: "eqPresetList"      // Griff für den Prüfstand
+                objectName: "eqPresetList"      // Griff für Tests
                 anchors.fill: parent
                 anchors.margins: panel.manageable ? 0 : 1
                 interactive: !panel.manageable
@@ -436,7 +436,7 @@ Item {
 
                 Popup {
                     id: savePop
-                    objectName: "eqSavePopup"       // Griff fuer den Pruefstand
+                    objectName: "eqSavePopup"       // Griff fuer Tests
                     //  In den Einstellungen ist der Knopf ausgeblendet; das Fenster hängt dann an der Aktionszeile.
                     parent: panel.manageable ? addRow : saveBtn
                     y: panel.manageable ? addRow.height + 4 : -implicitHeight - 6
@@ -501,7 +501,7 @@ Item {
                             clip: true
                             ListView {
                                 id: overList
-                                objectName: "eqOverwriteList"   // Griff fuer den Pruefstand
+                                objectName: "eqOverwriteList"   // Griff fuer Tests
                                 anchors.fill: parent
                                 model: Audio.presetNames
                                 boundsBehavior: Flickable.StopAtBounds

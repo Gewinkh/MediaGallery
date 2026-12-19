@@ -18,7 +18,7 @@ Rectangle {
     //  damit der Sprung nicht ans Ende der Datei zurueckfaellt.
     property int fromRow: 0
 
-    //  Der Suchtext - nach aussen sichtbar, damit ein Pruefstand den ECHTEN Weg
+    //  Der Suchtext - nach aussen sichtbar, damit ein Test den ECHTEN Weg
     //  fahren kann (Feld fuellen statt den Controller anzustossen).
     property alias suchtext: feld.text
 

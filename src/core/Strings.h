@@ -260,6 +260,8 @@ enum class StringKey {
     SettingsGenFrameRateMax,
     SettingsGenFrameRateNow,
     SettingsGenFrameRateGpu,
+    SettingsViewScroll,           // Einstellungen: Rollgeschwindigkeit von Rad und Touchpad
+    SettingsViewScrollHint,
     SettingsGenVideoInternal,
     SettingsGenVideoExternal,
     SettingsGenSaveClose,

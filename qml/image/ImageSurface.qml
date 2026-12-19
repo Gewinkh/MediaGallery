@@ -9,7 +9,7 @@ import "../common"
 // ist mittig verankert wie in PdfSurface. Sidecar und Export übernimmt der Controller.
 Item {
     id: root
-    objectName: "imageSurface"        // Prüfstand: MG_BENCH_INVOKE/MG_BENCH_WHEEL
+    objectName: "imageSurface"        // Griff für Tests
 
     property string source: ""
     property real   topInset: 0

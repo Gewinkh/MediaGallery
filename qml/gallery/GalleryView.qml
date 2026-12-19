@@ -21,7 +21,7 @@ Rectangle {
     signal folderDropRequested(var sourcePaths, string folderPath)
     signal externalDropRequested(var urls, string folderPath)
 
-    // EINE Fläche mit Treffersuche statt einer je Kachel: gemessen (`bench_dnd`) ~2,5 µs je Mausbewegung und flach
+    // EINE Fläche mit Treffersuche statt einer je Kachel: gemessen ~2,5 µs je Mausbewegung und flach
     // über die Kachelzahl, gegen 17 µs bei 200 Kacheln - linear wachsend, abgeschaltet noch 10 µs.
     property string hoverFolder: ""
 
@@ -165,10 +165,7 @@ Rectangle {
     }
     function scrollByPixels(dy) {
         if (root.maxContentY <= root.minContentY) return
-        var base = gridScroll.running ? gridScroll.to : grid.contentY
-        gridScroll.from = grid.contentY
-        gridScroll.to = root.clampContentY(base + dy)
-        gridScroll.restart()
+        gridWheel.motion.glideBy(dy)
     }
     readonly property real _keyStep: Math.max(40, root.cellH * 0.5)
     Keys.onUpPressed: function(event) {
@@ -188,7 +185,7 @@ Rectangle {
     Keys.onPressed: function(event) {
         if (root._editableTextFocused()) return
         // Entf löscht die Auswahl mit derselben Rückfrage wie das Kontextmenü. BEWUSST hier und nicht als `Shortcut`:
-        // gemessen (`bench_shell del`) kam Strg+A an, Entf NICHT - auch mit Fokus auf der Hälfte.
+        // gemessen kam Strg+A an, Entf NICHT - auch mit Fokus auf der Hälfte.
         if (event.key === Qt.Key_Delete) {
             if (root.requestDeleteSelection()) event.accepted = true
             return
@@ -454,7 +451,7 @@ Rectangle {
         // Zurück in den gültigen Bereich, sobald Inhalt oder Geometrie sich ändern: mit `interactive: false` holt sich
         // das Flickable nicht selbst zurück, die Ansicht blieb nach Suche oder Ordnerwechsel außerhalb stehen.
         function _clampNow() {
-            if (gridScroll.running) return          // die Animation klemmt selbst
+            if (gridWheel.motion.running) return    // die Bewegung klemmt selbst
             const v = root.clampContentY(contentY)
             if (Math.abs(v - contentY) > 0.5) contentY = v
         }
@@ -1337,7 +1334,7 @@ Rectangle {
             //  Dieselbe Schrittweite wie beim gewöhnlichen Scrollen, aber OHNE
             //  Animation: während eines Zuges soll die Ansicht dem Rad direkt
             //  folgen und nicht nachschwingen.
-            const step = (angleDeltaY / 120) * (grid.height * 0.45)
+            const step = gridWheel.distance(angleDeltaY, 0, gridWheel.notchSize())
             grid.contentY = root.clampContentY(grid.contentY - step)
             const f = root.folderAtPoint(galleryDrop.lastX, galleryDrop.lastY)
             if (f !== root.hoverFolder) root.hoverFolder = f
@@ -1367,8 +1364,8 @@ Rectangle {
         if (list.length === 0) return
         Qt.callLater(root._runFileDrag, list, thumbUrl)
     }
-    // `text/uri-list` trägt mehrere Adressen, je eine Zeile (RFC 2483: CRLF). Eigene Funktion, damit der Prüfstand
-    // sie ohne echten Zug aufrufen kann - der blockiert bis zum Loslassen (s. tests/media/tst_bandselect).
+    // `text/uri-list` trägt mehrere Adressen, je eine Zeile (RFC 2483: CRLF). Eigene Funktion, damit ein Test
+    // sie ohne echten Zug aufrufen kann - der blockiert bis zum Loslassen.
     function dragUriList(paths) {
         const uris = []
         for (var i = 0; i < paths.length; ++i) {
@@ -1538,36 +1535,19 @@ Rectangle {
 
     // Eine MouseArea(NoButton) fängt die Radereignisse zuverlässig ab - ein WheelHandler oder das GridView selbst
     // verschluckt sie sonst; NoButton lässt Klicks, Doppelklicks und Hover ungehindert durch.
-    NumberAnimation {
-        id: gridScroll
-        target: grid; property: "contentY"
-        duration: 180; easing.type: Easing.OutCubic
-    }
-    MouseArea {
-        anchors.fill: parent
-        acceptedButtons: Qt.NoButton
-        z: 2
-        onWheel: function(wheel) {
-            if (wheel.modifiers & Qt.ControlModifier) {
-                // Im Listen-Modus wächst die ZEILENHÖHE, nicht die Kachel: sonst tat sich beim Zoomen sichtbar nichts.
-                // Schrittweite 4 statt 16 - eine Zeile startet bei 46 px, eine Kachel bei 200.
-                if (wheel.angleDelta.y > 0)
-                    root.listMode ? App.zoomInList(4)  : App.zoomIn(16)
-                else if (wheel.angleDelta.y < 0)
-                    root.listMode ? App.zoomOutList(4) : App.zoomOut(16)
-                wheel.accepted = true
-                return
-            }
-            if (root.maxContentY <= root.minContentY) { wheel.accepted = true; return }
-            var raw = (wheel.angleDelta.y !== 0)
-                      ? (wheel.angleDelta.y / 120) * (grid.height * 0.45)
-                      : wheel.pixelDelta.y * 1.6
-            var base = gridScroll.running ? gridScroll.to : grid.contentY
-            var tgt = root.clampContentY(base - raw)
-            gridScroll.from = grid.contentY
-            gridScroll.to = tgt
-            gridScroll.restart()
-            wheel.accepted = true
+    SmoothWheelArea {
+        id: gridWheel
+        flickable: grid
+        parent: root
+        intercept: function(wheel) {
+            if (!(wheel.modifiers & Qt.ControlModifier)) return false
+            // Im Listen-Modus wächst die ZEILENHÖHE, nicht die Kachel: sonst tat sich beim Zoomen sichtbar nichts.
+            // Schrittweite 4 statt 16 - eine Zeile startet bei 46 px, eine Kachel bei 200.
+            if (wheel.angleDelta.y > 0)
+                root.listMode ? App.zoomInList(4)  : App.zoomIn(16)
+            else if (wheel.angleDelta.y < 0)
+                root.listMode ? App.zoomOutList(4) : App.zoomOut(16)
+            return true
         }
     }
 }

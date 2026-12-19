@@ -1366,31 +1366,6 @@ Item {
         }
     }
 
-    NumberAnimation {
-        id: pagesScroll
-        target: pages; property: "contentY"
-        duration: 180; easing.type: Easing.OutCubic
-    }
-    function wheelPages(wheel) {
-        if (wheel.modifiers & Qt.ControlModifier) {
-            //  Anteilig je 120: ein feines Rad oder Touchpad liefert viele kleine Ereignisse, jedes zoomte sonst eine Rastung.
-            if (wheel.angleDelta.y !== 0) root._zoomUm(Math.pow(1.15, wheel.angleDelta.y / 120))
-            wheel.accepted = true
-            return
-        }
-        var scrollable = pages.contentHeight - pages.height
-        if (scrollable <= 0) { wheel.accepted = true; return }
-        var raw = (wheel.angleDelta.y !== 0)
-                  ? (wheel.angleDelta.y / 120) * (pages.height * root.wheelPageFraction)
-                  : wheel.pixelDelta.y * 1.6
-        var base = pagesScroll.running ? pagesScroll.to : pages.contentY
-        var tgt = root.clampContentY(base - raw)
-        pagesScroll.from = pages.contentY
-        pagesScroll.to = tgt
-        pagesScroll.restart()
-        wheel.accepted = true
-    }
-
     Rectangle { anchors.fill: parent; color: App.themeBackground }
 
     Text {
@@ -1653,7 +1628,7 @@ Item {
 
         ListView {
             id: pages
-            objectName: "pdfPages"       // Griff fuer tests/bench
+            objectName: "pdfPages"       // Griff fuer Tests
             anchors.fill: parent
             clip: true
             // Linksziehen markiert immer, deshalb ist das eigene Dragging der Liste aus.
@@ -2442,11 +2417,17 @@ Item {
         }
 
         // Wheel-Faenger ueber den Seiten; NoButton laesst Klicks durch.
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.NoButton
+        SmoothWheelArea {
+            flickable: pages
+            parent: contentArea
             z: 1
-            onWheel: (wheel) => root.wheelPages(wheel)
+            stepFactor: root.wheelPageFraction
+            intercept: function (wheel) {
+                if (!(wheel.modifiers & Qt.ControlModifier)) return false
+                //  Anteilig je 120: ein feines Rad oder Touchpad liefert viele kleine Ereignisse, jedes zoomte sonst eine Rastung.
+                if (wheel.angleDelta.y !== 0) root._zoomUm(Math.pow(1.15, wheel.angleDelta.y / 120))
+                return true
+            }
         }
 
         // Traeger der gezogenen Notiz; ohne ihn verschwand sie mitten im Zug mit ihrem nicht mehr gezeichneten Delegate.
@@ -2470,7 +2451,7 @@ Item {
 
             ListView {
                 id: thumbs
-                objectName: "pdfThumbs"           // Prüfstand: MG_BENCH_WHEEL
+                objectName: "pdfThumbs"           // Griff für Tests
                 anchors.fill: parent
                 anchors.margins: 8
                 clip: true
@@ -2678,32 +2659,7 @@ Item {
             }
 
             // Faengt als NoButton-MouseArea nur das Mausrad, laesst Klicks hindurch.
-            NumberAnimation {
-                id: thumbsScroll
-                target: thumbs; property: "contentY"
-                duration: 180; easing.type: Easing.OutCubic
-            }
-            MouseArea {
-                anchors.fill: thumbs
-                acceptedButtons: Qt.NoButton
-                z: 1
-                onWheel: (wheel) => {
-                    // Origin-bewusst wie die Hauptansicht: Seitenspruenge koennen originY != 0 erzeugen.
-                    var scrollable = thumbs.contentHeight - thumbs.height
-                    if (scrollable <= 0) { wheel.accepted = true; return }
-                    var minY = thumbs.originY
-                    var maxY = thumbs.originY + scrollable
-                    var raw = (wheel.angleDelta.y !== 0)
-                              ? (wheel.angleDelta.y / 120) * (thumbs.height * 0.55)
-                              : wheel.pixelDelta.y * 1.6
-                    var base = thumbsScroll.running ? thumbsScroll.to : thumbs.contentY
-                    var tgt = Math.max(minY, Math.min(base - raw, maxY))
-                    thumbsScroll.from = thumbs.contentY
-                    thumbsScroll.to = tgt
-                    thumbsScroll.restart()
-                    wheel.accepted = true
-                }
-            }
+            SmoothWheelArea { flickable: thumbs; stepFactor: 0.55 }
         }
 
         // Audio-Panel rechts, nur mit den Audios der aktuellen Seite; der Mini-Player laeuft weiter.
@@ -2960,7 +2916,7 @@ Item {
     // Ziel-Ordner ist der Ordner der Quelldatei.
     ThemedMenu {
         id: pageCtxMenu
-        objectName: "pageCtxMenu"      // Griff für tests/bench
+        objectName: "pageCtxMenu"      // Griff für Tests
         property int ctxPage: 0
 
         // Bezieht sich auf die ausgewaehlte Notiz und erscheint nur, solange sie eine

@@ -566,7 +566,7 @@ Rectangle {
 
         ScrollView {
             id: tagsArea
-            objectName: "panelTagsArea"     // Griff fuer tests/bench
+            objectName: "panelTagsArea"     // Griff fuer Tests
             visible: panel.showTagsSection
             width: parent.width
             height: Math.min(tagsCol.implicitHeight,
@@ -658,7 +658,7 @@ Rectangle {
 
         ScrollView {
             id: catsArea
-            objectName: "panelCatsArea"     // Griff fuer tests/bench
+            objectName: "panelCatsArea"     // Griff fuer Tests
             visible: panel.showCategoriesSection
             width: parent.width
             height: panel.height
@@ -900,7 +900,7 @@ Rectangle {
     }
 
     UndoBar {
-        objectName: "undoBar"          // fuer `bench_tagpanel`
+        objectName: "undoBar"          // Griff fuer Tests
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom
                   leftMargin: 1; rightMargin: 1; bottomMargin: 1 }
         height: panel.undoBarHeight

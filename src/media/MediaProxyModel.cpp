@@ -415,7 +415,7 @@ bool MediaProxyModel::fieldLess(const MediaItem* a, const MediaItem* b) const {
 
 int MediaProxyModel::compareTagLists(const QStringList& a, const QStringList& b) {
     //  Tag fuer Tag statt Zeichen der verbundenen Kette: 155.000 Vergleiche bei 12.000 Dateien kosteten mit den
-    //  join-Kopien 20,9 ms, so 12,8 ms (Pruefstand im Runden-Log). Unsichere Grenzfaelle gehen den alten Weg.
+    //  join-Kopien 20,9 ms, so 12,8 ms. Unsichere Grenzfaelle gehen den alten Weg.
     const auto alt = [&] { return a.join(QChar(',')).compare(b.join(QChar(',')), Qt::CaseInsensitive); };
     //  Keine Liste und ein einzelner leerer Tag ergeben beide "" - die Kette kennt den Unterschied nicht.
     const auto leer = [](const QStringList& l) { return l.isEmpty() || (l.size() == 1 && l[0].isEmpty()); };

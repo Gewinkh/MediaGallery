@@ -53,10 +53,6 @@ MarkdownToc::MarkdownToc(QQuickItem* parent) : QQuickItem(parent) {
     m_titelSchrift.setPixelSize(14);
     m_titelSchrift.setBold(true);
     m_kopfHoehe = kKopf;
-    //  Wie `SmoothWheelArea`: gleiche Schrittweite und Kurve wie die Textflaeche daneben.
-    m_rad.setDuration(180);
-    m_rad.setEasingCurve(QEasingCurve::OutCubic);
-    connect(&m_rad, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) { rollen(v.toReal()); });
 }
 
 void MarkdownToc::setView(MarkdownView* v) {
@@ -130,7 +126,7 @@ void MarkdownToc::eintraegeLesen() {
     m_revision = rev;
     m_eintraege.clear();
     m_aktiv = m_hover = m_druck = m_sprung = -1;
-    m_rad.stop();
+    emit jumped();
     m_dokTitel = doc ? doc->title : QString();
     kopfAuslegen();
     if (doc && md::hatVerzeichnis(*doc)) {
@@ -175,6 +171,7 @@ void MarkdownToc::auslegen() {
         y += e.h;
     }
     m_hoehe = y;
+    emit contentHeightChanged();
     m_ausgelegtFuer = width();
     rollen(m_scroll);
     update();
@@ -220,6 +217,7 @@ void MarkdownToc::kopfAuslegen() {
     }
     m_kopf->endLayout();
     m_kopfHoehe = qMax(kKopf, y + kKopfLuft);
+    emit contentHeightChanged();
     rollen(m_scroll);
     update();
 }
@@ -236,7 +234,7 @@ void MarkdownToc::aktivSetzen() {
         //  Folgt der Leseposition: ein Eintrag ausserhalb rollt ins obere Drittel.
         const Eintrag& e = m_eintraege[size_t(a)];
         if (e.y < m_scroll || e.y + e.h > m_scroll + flaeche()) {
-            m_rad.stop();
+            emit jumped();
             rollen(e.y - flaeche() / 3);
         }
     }
@@ -271,21 +269,6 @@ void MarkdownToc::geometryChange(const QRectF& neu, const QRectF& alt) {
     rollen(m_scroll);
     //  Nur verschoben (Teiler daneben): die Lage traegt Qts Knoten des Items, sonst baute jeder Schritt alle Texte neu.
     if (neu.size() != alt.size()) update();
-}
-
-void MarkdownToc::wheelEvent(QWheelEvent* e) {
-    if (m_hoehe <= flaeche()) {
-        e->ignore();
-        return;
-    }
-    const qreal dy = e->angleDelta().y() != 0 ? e->angleDelta().y() / 120.0 * flaeche() * 0.45 : e->pixelDelta().y() * 1.6;
-    //  Vom laufenden Ziel aus: schnelle Rastungen addieren sich.
-    const qreal basis = m_rad.state() == QAbstractAnimation::Running ? m_rad.endValue().toReal() : m_scroll;
-    const qreal ziel = qBound<qreal>(0, basis - dy, m_hoehe - flaeche());
-    m_rad.stop();
-    m_rad.setStartValue(m_scroll);
-    m_rad.setEndValue(ziel);
-    m_rad.start();
 }
 
 void MarkdownToc::mousePressEvent(QMouseEvent* e) {

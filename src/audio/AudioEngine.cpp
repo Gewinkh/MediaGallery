@@ -284,7 +284,7 @@ void AudioEngine::startSinkIfReady() {
 
     m_sink = new QAudioSink(QMediaDevices::defaultAudioOutput(), m_format, this);
     //  Die einzige Reserve gegen einen belegten GUI-Faden: die Senke holt ueber ein QIODevice, und das wird im Faden ihres
-    //  Besitzers gefragt. Gemessen (`bench_audiogap`): mit Qts 250 ms haelt der Ton eine Blockade von 200 ms aus und reisst
+    //  Besitzers gefragt. Gemessen: mit Qts 250 ms haelt der Ton eine Blockade von 200 ms aus und reisst
     //  bei 300; mit 600 ms haelt er bis 500 durch. Preis: rund 230 KB.
     m_sink->setBufferSize(m_format.bytesForDuration(600 * 1000));
     m_sink->setVolume(float(m_volume));

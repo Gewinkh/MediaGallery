@@ -700,6 +700,16 @@ void AppSettings::setMarkdownTablesFull(bool v) {
     m_settings.setValue("ui/markdownTablesFull", v);
     emit markdownTablesChanged();
 }
+double AppSettings::scrollSpeed() const {
+    bool ok = false;
+    const double f = m_settings.value("ui/scrollSpeed", 1.0).toDouble(&ok);
+    return ok && qIsFinite(f) ? qBound(0.25, f, 1.5) : 1.0;
+}
+void AppSettings::setScrollSpeed(double faktor) {
+    if (qFuzzyCompare(faktor, 1.0)) m_settings.remove("ui/scrollSpeed");
+    else m_settings.setValue("ui/scrollSpeed", faktor);
+}
+
 int AppSettings::frameRate() const { return m_settings.value("ui/frameRate", 0).toInt(); }
 void AppSettings::setFrameRate(int hz) {
     if (hz == frameRate()) return;

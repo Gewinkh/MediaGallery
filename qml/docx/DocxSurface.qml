@@ -408,24 +408,7 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
 
-                    NumberAnimation {
-                        id: popScroll
-                        target: popList
-                        property: "contentY"
-                        duration: 180
-                        easing.type: Easing.OutCubic
-                    }
-                    WheelHandler {
-                        onWheel: (w) => {
-                            const maxY = Math.max(0, popList.contentHeight - popList.height)
-                            if (maxY <= 0) return
-                            const base = popScroll.running ? popScroll.to : popList.contentY
-                            popScroll.to = Math.max(0, Math.min(maxY,
-                                              base + (w.angleDelta.y > 0 ? -1 : 1)
-                                                     * popList.height / 2))
-                            popScroll.restart()
-                        }
-                    }
+                    SmoothWheelArea { flickable: popList; stepFactor: 0.5 }
                 }
             }
             ToolTip.visible: hovered && tip.length > 0
@@ -1003,7 +986,7 @@ Item {
 
             ListView {
                 id: thumbList
-                objectName: "docxThumbs"          // Prüfstand: MG_BENCH_WHEEL
+                objectName: "docxThumbs"          // Griff für Tests
                 anchors.fill: parent
                 anchors.margins: 8
                 spacing: 10
@@ -1015,32 +998,7 @@ Item {
 
                 // Dieselbe Schrittweite wie in der PDF-Leiste. Ohne eigenen Handler gilt Flickables Vorgabe: gemessen 72 px
                 // je Rastung, und die folgenden Rastungen verschluckte der laufende Flick ganz (0 px).
-                NumberAnimation on contentY {
-                    id: thumbScroll
-                    running: false
-                    duration: 180
-                    easing.type: Easing.OutCubic
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.NoButton
-                    z: 1
-                    onWheel: (wheel) => {
-                        const scrollable = thumbList.contentHeight - thumbList.height
-                        if (scrollable <= 0) { wheel.accepted = true; return }
-                        const minY = thumbList.originY
-                        const maxY = thumbList.originY + scrollable
-                        const raw = (wheel.angleDelta.y !== 0)
-                                    ? (wheel.angleDelta.y / 120) * (thumbList.height * 0.55)
-                                    : wheel.pixelDelta.y * 1.6
-                        const base = thumbScroll.running ? thumbScroll.to
-                                                         : thumbList.contentY
-                        thumbScroll.from = thumbList.contentY
-                        thumbScroll.to = Math.max(minY, Math.min(base - raw, maxY))
-                        thumbScroll.restart()
-                        wheel.accepted = true
-                    }
-                }
+                SmoothWheelArea { flickable: thumbList; stepFactor: 0.55 }
 
                 delegate: Column {
                     id: thumbItem
@@ -1068,8 +1026,7 @@ Item {
                         }
                         TapHandler {
                             onTapped: {
-                                scrollAnim.to = area.pageTop(thumbItem.index)
-                                scrollAnim.restart()
+                                rad.motion.glideTo(area.pageTop(thumbItem.index))
                             }
                         }
                     }
@@ -1099,14 +1056,14 @@ Item {
         property real _scrollY: -1
         function rememberScroll() {
             if (viewport._scrollY >= 0) return
-            viewport._scrollY = scrollAnim.running ? scrollAnim.to : area.contentY
+            viewport._scrollY = rad.motion.running ? rad.motion.to : area.contentY
         }
         property real _lastSetY: -1
         function restoreScroll() {
             if (viewport._scrollY < 0) return
             // NICHT gegen eine laufende Rad-Animation schreiben: sonst schreiben zwei an derselben Eigenschaft und das Bild
             // zappelt. Die Animation läuft ohnehin auf `_scrollY` zu.
-            if (scrollAnim.running) return
+            if (rad.motion.running) return
             // Wer sonst gescrollt hat, gewinnt: steht `contentY` woanders als zuletzt gesetzt, wird der Anker NACHGEZOGEN
             // statt dagegen zu schreiben. Sonst zog die gemerkte Stelle die Ansicht zurück (gemessen 513,7 -> 432,4).
             if (viewport._lastSetY >= 0
@@ -1241,12 +1198,9 @@ Item {
                 if (viewport.sectionSettling || viewport._scrollY >= 0) return
                 if (cursorH <= 0) return
                 if (cursorY < contentY + 8)
-                    scrollAnim.to = Math.max(0, cursorY - 40)
+                    rad.motion.glideTo(cursorY - 40)
                 else if (cursorY + cursorH > contentY + viewport.height - 8)
-                    scrollAnim.to = cursorY + cursorH - viewport.height + 40
-                else
-                    return
-                scrollAnim.restart()
+                    rad.motion.glideTo(cursorY + cursorH - viewport.height + 40)
             }
         }
 
@@ -2095,41 +2049,18 @@ Item {
                      && root.source.length > 0
         }
 
-        //  Animiertes Mausrad (180 ms OutCubic) - schreibt area.contentY.
-        NumberAnimation {
-            id: scrollAnim
-            target: area
-            property: "contentY"
-            duration: 180
-            easing.type: Easing.OutCubic
-        }
-        MouseArea {
-            anchors.fill: parent
-            acceptedButtons: Qt.NoButton
+        SmoothWheelArea {
+            id: rad
+            flickable: area
+            parent: viewport
+            z: 0
             // ZEILEN je Rastung wie in jedem Texteditor, nicht ein Anteil der Fensterhöhe (ein Viertel Viewport waren auf
             // 900 px ~225 px). FESTE Zahl und NICHT `Application.styleHints.wheelScrollLines`: der Wert steht global
             // hoch, damit Qts eigene Listen (Menues mit hunderten Eintraegen) nicht zum Kurbeln werden - in einem
             // Dokument waeren zwoelf Zeilen je Rastung zu viel.
-            readonly property int wheelLines: 6
-            onWheel: (w) => {
-                //  Touchpad/hochauflösendes Rad liefern `pixelDelta` - das ist
-                //  bereits die gewünschte Strecke und wird PIXELGENAU
-                //  übernommen; alles andere zählt Rastungen (120 = eine).
-                let dy = 0
-                if (w.pixelDelta.y !== 0)
-                    dy = w.pixelDelta.y
-                else if (w.angleDelta.y !== 0)
-                    dy = (w.angleDelta.y / 120) * wheelLines * area.lineStep
-                if (dy === 0) return
-                const base = scrollAnim.running ? scrollAnim.to : area.contentY
-                scrollAnim.to = Math.max(0,
-                    Math.min(base - dy,
-                             Math.max(0, area.contentHeight - viewport.height)))
-                //  Erst melden, dann starten: ab jetzt gilt die Stelle des
-                //  Nutzers, nicht die vor einer laufenden Randänderung gemerkte.
-                viewport.noteUserScroll(scrollAnim.to)
-                scrollAnim.restart()
-            }
+            stepPixels: 6 * area.lineStep
+            //  Ab jetzt gilt die Stelle des Nutzers, nicht die vor einer laufenden Randänderung gemerkte.
+            onScrolled: (ziel) => viewport.noteUserScroll(ziel)
         }
 
         //  Scrollbar.

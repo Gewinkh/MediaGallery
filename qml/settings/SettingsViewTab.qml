@@ -44,6 +44,72 @@ Item {
             spacing: 14
 
             SettingsGroup {
+                key: "view.scroll-speed"
+                title: App.uiText(App.language, "SettingsViewScroll")
+                Layout.fillWidth: true
+
+                ColumnLayout {
+                    id: scrollCol
+                    Layout.fillWidth: true
+                    spacing: 6
+                    //  Faktor auf die Schrittweite; 1 ist die Vorgabe und heisst "2x".
+                    readonly property var stops: [0.25, 0.375, 0.5, 1, 1.5]
+                    readonly property var labels: ["0.5x", "0.75x", "1x", "2x", "3x"]
+                    //  Naechste Stufe, falls die Datei einen Zwischenwert enthaelt.
+                    readonly property int idx: {
+                        let b = 0
+                        for (let i = 1; i < stops.length; ++i)
+                            if (Math.abs(stops[i] - App.scrollSpeed) < Math.abs(stops[b] - App.scrollSpeed)) b = i
+                        return b
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        text: App.uiText(App.language, "SettingsViewScrollHint")
+                        color: App.themeTextMuted
+                        font.pixelSize: 11
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Slider {
+                            id: scrollSlider
+                            objectName: "scrollSpeedSlider"
+                            Layout.fillWidth: true
+                            from: 0; to: scrollCol.stops.length - 1; stepSize: 1
+                            snapMode: Slider.SnapAlways
+                            value: scrollCol.idx
+                            onMoved: App.scrollSpeed = scrollCol.stops[Math.round(value)]
+                        }
+                        Label {
+                            text: scrollCol.labels[Math.round(scrollSlider.value)]
+                            color: App.themeTextPrimary
+                            Layout.preferredWidth: 40
+                        }
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.rightMargin: 52
+                        implicitHeight: 14
+                        Repeater {
+                            model: scrollCol.labels
+                            delegate: Text {
+                                required property int index
+                                required property string modelData
+                                text: modelData
+                                color: App.themeTextMuted
+                                font.pixelSize: 10
+                                x: Math.max(0, scrollSlider.leftPadding + scrollSlider.handle.width / 2
+                                               + (scrollSlider.availableWidth - scrollSlider.handle.width) * index
+                                                 / (scrollCol.labels.length - 1) - width / 2)
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup {
                 key: "view.files"
                 title: App.uiText(App.language, "SettingsFilesGroup")
                 Layout.fillWidth: true
@@ -374,7 +440,7 @@ Item {
                             // stehen. Ein eigenes `Binding`-Element tut es NICHT: es feuert, bevor `to` steht (beides gemessen).
                             Slider {
                                 id: wSlider
-                                objectName: "manualWidthSlider"   // Griff für tests/bench
+                                objectName: "manualWidthSlider"   // Griff für Tests
                                 Layout.fillWidth: true
                                 from: 80; to: root.maxAreaW
                                 value: Math.min(App.manualAreaWidth, root.maxAreaW)

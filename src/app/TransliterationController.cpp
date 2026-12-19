@@ -364,7 +364,7 @@ QVariantMap TransliterationController::applyInDocument(QQuickTextDocument* doc,
 
     //  EIN Undo-Schritt statt zwei: `beginEditBlock` klammert Loeschen und
     //  Einfuegen zusammen. Ohne das lief Strg+Z durch halb umgesetzte
-    //  Zwischenstaende (gemessen: `bench_translitundo`).
+    //  Zwischenstaende.
     QTextCursor cur(d);
     cur.beginEditBlock();
     cur.setPosition(start);

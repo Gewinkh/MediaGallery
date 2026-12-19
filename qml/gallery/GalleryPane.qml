@@ -17,7 +17,7 @@ Item {
     // Strg + Rad wirken. Zwei Hälften können verschieden stehen.
     readonly property bool listMode: pane.playerMode ? Audio.listLayout
                                                      : App.galleryListLayout
-    objectName: "galleryPane"      // Griff für tests/bench
+    objectName: "galleryPane"      // Griff für Tests
 
     property bool showClose: false      // zwei Hälften ⇒ „Schließen" statt „Beenden"
     property bool paneFocused: true     // hat diese Hälfte den Fokus?
@@ -368,7 +368,7 @@ Item {
 
     ThemedMenu {
         id: bookmarksMenu
-        objectName: "bookmarksMenu"      // Griff für tests/bench
+        objectName: "bookmarksMenu"      // Griff für Tests
 
         MenuItem {
             text: App.bookmarkAddText

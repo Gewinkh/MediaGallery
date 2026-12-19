@@ -12,7 +12,7 @@ Rectangle {
     //  Schalter nicht ueberschrieben wird.
     property bool erlaubt: true
 
-    objectName: "translitBtn"    // Griff fuer tests/bench
+    objectName: "translitBtn"    // Griff fuer Tests
     visible: Translit.buttonVisible && root.erlaubt
     width: 30; height: 26; radius: 6
     color: Translit.enabled

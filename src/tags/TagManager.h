@@ -106,7 +106,7 @@ public:
     std::shared_ptr<TagUndoStack> undoStack() const { return m_stack; }
     void useUndoStack(std::shared_ptr<TagUndoStack> stack);
 
-    void notifyTagsChangedForBench() { emit tagsChanged(); }
+    void notifyTagsChanged() { emit tagsChanged(); }
 
     void flushPendingSignals();
 

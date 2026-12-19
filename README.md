@@ -150,7 +150,9 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Smooth motion (software mode)**: Scrolling stays evenly paced at lower frame rates. Thumbnails and PDF pages that finish loading during scrolling now appear with the next regular frame instead of triggering extra frames. At 48 Hz, this reduces the frames reaching the screen from about 70 to 50 per second.
+- **New**: **Scroll speed**: *Settings ▸ View* now offers a five-step speed slider from 0.5× to 3× for mouse wheels and touchpads across all views.
+- **Improvement**: **Even scrolling**: Fast wheel movements now maintain a consistent speed instead of jumping at each notch. Touchpad scrolling stops about 0.07 seconds after your finger instead of 0.18 seconds.
+- **Fix**: **Tables**: Horizontal scrolling with a touchpad or tilting mouse wheel now follows the same direction as in the text editor.
 
 ---
 

@@ -97,7 +97,7 @@ void PaneHost::rebuild() {
     QQmlEngine::setObjectOwnership(item, QQmlEngine::CppOwnership);
     //  BEIDES setzen: `setParentItem` hängt es in den Szenengraph, `setParent`
     //  in den QObject-Baum. Ohne das zweite ist der Teilbaum für `findChild`
-    //  unsichtbar (Prüfstand-Griffe) und hängt an keiner Lebensdauer.
+    //  unsichtbar (Griffe der Tests) und hängt an keiner Lebensdauer.
     item->setParent(this);
     item->setParentItem(this);
     item->setWidth(width());
