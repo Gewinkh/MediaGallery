@@ -39,6 +39,7 @@ qrc_*.cpp
 .DS_Store?
 Thumbs.db
 desktop.ini
+.directory
 
 .env
 .env.*
