@@ -22,9 +22,14 @@ MouseArea {
     signal scrolled(real target)
 
     readonly property ScrollMotion motion: ScrollMotion {
+        id: hauptachse
         flickable: wheelArea.flickable
         horizontal: wheelArea.horizontal
+        onDriven: wheelArea.edgeMoved()
     }
+    //  Randrollen: solange ein Zug am Rand steht, rollt die Flaeche mit `edgeSpeed` px/s (negativ = zurueck).
+    property alias edgeSpeed: hauptachse.speed
+    signal edgeMoved()
     readonly property ScrollMotion crossMotion: ScrollMotion {
         flickable: wheelArea.crossFlickable
         horizontal: true

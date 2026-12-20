@@ -331,8 +331,6 @@ HtmlView::HtmlView(QQuickItem* parent) : QQuickItem(parent) {
     m_pdfPool.setMaxThreadCount(1);
     m_abbruch = std::make_shared<std::atomic<bool>>(false);
     m_suchAbbruch = std::make_shared<std::atomic<bool>>(false);
-    m_rollTakt.setInterval(16);
-    connect(&m_rollTakt, &QTimer::timeout, this, &HtmlView::rolle);
 }
 
 HtmlView::~HtmlView() {
@@ -448,6 +446,8 @@ void HtmlView::setContentY(qreal y) {
     m_richtung = y > m_contentY ? 1 : -1;
     m_contentY = y;
     emit contentYChanged();
+    //  Unter dem stehenden Zeiger liegt jetzt anderer Text.
+    if (m_zieht && m_seite) setzeFokus(stelleBei(m_maus));
     polish();
     update();
 }
@@ -787,13 +787,19 @@ void HtmlView::mouseMoveEvent(QMouseEvent* e) {
     if (!m_zieht) return;
     m_maus = e->position();
     setzeFokus(stelleBei(m_maus));
-    if (m_maus.y() < 0 || m_maus.y() > height()) { if (!m_rollTakt.isActive()) m_rollTakt.start(); }
-    else m_rollTakt.stop();
+    emit edgeSpeedChanged();
+}
+
+//  Ziehen ueber den Rand rollt, je weiter draussen, desto schneller.
+qreal HtmlView::edgeSpeed() const {
+    if (!m_zieht) return 0;
+    const qreal dy = m_maus.y() < 0 ? m_maus.y() : std::max(0.0, m_maus.y() - height());
+    return std::clamp(dy * 31.25, -3750.0, 3750.0);
 }
 
 void HtmlView::mouseReleaseEvent(QMouseEvent* e) {
     m_zieht = false;
-    m_rollTakt.stop();
+    emit edgeSpeedChanged();
     setKeepMouseGrab(false);
     //  Ein Klick ohne Markierung folgt Verweisen und schaltet wie im Browser ohne Skript: details, Haken, Radioknoepfe, label.
     if (!hasSelection() && !(e->modifiers() & Qt::ShiftModifier) && m_seite && m_dok) {
@@ -882,13 +888,6 @@ void HtmlView::springe(uint32_t ziel) {
         y = m_seite->l.lage[k].y - (it != rr.end() && it->first == ziel ? it->second : 0.f);
     }
     emit scrollRequested(std::max(0.f, y) * m_zoom);
-}
-
-//  Ziehen ueber den Rand rollt, je weiter draussen, desto schneller.
-void HtmlView::rolle() {
-    const qreal dy = m_maus.y() < 0 ? m_maus.y() : m_maus.y() - height();
-    emit scrollRequested(std::max(0.0, m_contentY + std::clamp(dy / 2, -60.0, 60.0)));
-    setzeFokus(stelleBei(m_maus));
 }
 
 QString HtmlView::selectedText() const {

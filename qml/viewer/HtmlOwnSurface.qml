@@ -77,7 +77,7 @@ Item {
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
     }
 
-    SmoothWheelArea { flickable: flick }
+    SmoothWheelArea { flickable: flick; edgeSpeed: view.edgeSpeed }
 
     //  Nur die rechte Taste; Markieren mit links bleibt bei der HtmlView.
     MouseArea {

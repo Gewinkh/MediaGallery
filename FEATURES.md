@@ -34,7 +34,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - **Tiles or list** (*Settings ▸ View*): a grid of tiles, or one row per file with small artwork, name, tag dots and file type; each tile builds only what the chosen view shows, so switching takes a fraction of a second even in large folders
 - **Size**: `Ctrl` with `+`/`-` or the mouse wheel changes the tile size (1 to 25 columns) or, in the list, the row height. Changes in the settings apply immediately; when the window or split width changes the number of columns, the file at the top stays in place
 - **Previews**: images, PDFs and text files show their content on the tile; videos show their first frame, converted by the app itself without loading the graphics driver (about 300 MB less memory with the first video); text files in the editor's syntax colours. Each kind can be switched off in *Settings ▸ View* to save memory - the tile then shows the file type
-- **Scrolling**: smooth mouse wheel at an even speed also when you turn it fast, a touchpad that stops right after your finger, scrollbar, or keys (`Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End`); animations follow the refresh rate of the screen the window is on, also on a 144 Hz monitor next to a 60 Hz laptop screen
+- **Scrolling**: smooth mouse wheel at an even speed when you turn it fast, and slow notches that flow into each other instead of stopping in between, a touchpad that stops right after your finger, scrollbar, or keys (`Up`/`Down`, `Page Up`/`Page Down`, `Home`/`End`); animations follow the refresh rate of the screen the window is on, also on a 144 Hz monitor next to a 60 Hz laptop screen
 - **Compact mode** (`Alt+S`) and **cover mode** (`B`). The compact mode applies to one half of the window; the last choice is kept for the next start and for a newly opened half
 
 **Folders**
@@ -53,7 +53,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - Everything then works on the whole selection: dragging, tagging from the right-click menu, and deleting - which is one undo step
 - **Copy and paste** with `Ctrl+C` / `Ctrl+V`, also between the app and your file manager
 - **Drag files onto a folder tile, a bookmark or the other half of the window** to move them there (or copy - *Settings ▸ General*). Tags, category and date move along. Name collisions ask: replace, rename or cancel. `Ctrl+Z` undoes it. A copy, a move to another drive and undoing such a move run in the background, the window stays usable
-- While you drag, a bar with your bookmarks and the folders currently in the gallery appears at the bottom, and the pointer at the top or bottom edge scrolls
+- While you drag, a bar with your bookmarks and the folders currently in the gallery appears at the bottom, and the pointer at the top or bottom edge scrolls, faster the closer it is to the edge and equally fast on every screen
 - **Drag files out** into other programs - always as a copy
 - **Drop files from outside** into the folder under the pointer
 - **Delete** with the `Delete` key or the right-click menu. Files go to the trash; `Ctrl+Z` brings them back together with their tags, category and date. `Enter` confirms, `Esc` cancels
@@ -69,7 +69,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - **Document menu** in the header of an open file: date and metadata, source/preview or table/raw file, and the actions of that file type
 - The window title shows folder and file
 - **Split view**: up to four files side by side in one window. Drag the dividers to resize, drag a header to rearrange the layout, `Esc` closes one file
-- **Two galleries side by side** (*View ▸ Split window*): each half has its own folder and filters, with a draggable divider. The same folder may be open in both. Each half opens up to two files. Keyboard shortcuts act on the half under the mouse pointer, for the gallery and for open files alike. *View ▸ Swap panes* or dragging a half's bar swaps them; both halves come back on the next start
+- **Two galleries side by side** (*View ▸ Split window*): each half has its own folder and filters, with a draggable divider; both halves follow it and turn sharp together when you let go. The same folder may be open in both. Each half opens up to two files. Keyboard shortcuts act on the half under the mouse pointer, for the gallery and for open files alike. *View ▸ Swap panes* or dragging a half's bar swaps them; both halves come back on the next start
 - **Page animation**: slide or fade (*Settings ▸ General*)
 
 ---

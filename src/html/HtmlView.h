@@ -11,7 +11,6 @@
 #include <QImage>
 #include <QQuickItem>
 #include <QThreadPool>
-#include <QTimer>
 
 #include <atomic>
 #include <map>
@@ -38,6 +37,8 @@ class HtmlView : public QQuickItem {
     Q_PROPERTY(bool failed READ failed NOTIFY stateChanged)
     Q_PROPERTY(bool hasScript READ hasScript NOTIFY stateChanged)
     Q_PROPERTY(bool hasSelection READ hasSelection NOTIFY selectionChanged)
+    //  px/s, solange eine Markierung ueber den Rand gezogen wird; gerollt wird in der Flaeche darum.
+    Q_PROPERTY(qreal edgeSpeed READ edgeSpeed NOTIFY edgeSpeedChanged)
     Q_PROPERTY(QColor selectionColor MEMBER m_farbeAuswahl NOTIFY selectionChanged)
     //  Dieselbe Such-API wie TableController, damit der Suchbalken der Tabellen sie bedient.
     Q_PROPERTY(int matchCount READ matchCount NOTIFY searchChanged)
@@ -62,6 +63,7 @@ public:
     bool busy() const { return m_busy; }
     bool failed() const { return m_failed; }
     bool hasScript() const { return m_skript; }
+    qreal edgeSpeed() const;
     bool hasSelection() const { return m_anker.gueltig() && m_fokus.gueltig() && !(m_anker == m_fokus); }
     int matchCount() const { return int(m_treffer.size()); }
     int matchIndex() const { return m_trefferIndex; }
@@ -97,6 +99,7 @@ signals:
     void layoutChanged();
     void stateChanged();
     void selectionChanged();
+    void edgeSpeedChanged();
     void searchChanged();
     //  Die Flickable haelt contentY; die Ansicht bittet nur darum (Treffer, Ziehen ueber den Rand).
     void scrollRequested(qreal contentY);
@@ -145,7 +148,6 @@ private:
     void folge(uint32_t verweis);
     void springe(uint32_t ziel);
     void setzeFokus(const Stelle& s);
-    void rolle();
     void zeigeTreffer();
     void trefferAngenommen(int gen, std::vector<Bereich> t, bool ueber, int abY);
     void rechneFlaechen();
@@ -190,7 +192,6 @@ private:
     QPointF m_maus;
     QElapsedTimer m_doppelUhr;          // seit dem letzten Doppelklick, ungueltig = keiner offen
     QPointF m_doppelOrt;
-    QTimer m_rollTakt;
     QColor m_farbeAuswahl = QColor(51, 142, 255, 90);
     std::vector<Bereich> m_treffer;
     std::vector<float> m_trefferY;      // Oberkante der ersten Zeile je Treffer, Dokumentkoordinaten

@@ -96,11 +96,14 @@ Item {
 
     // Der Software-Rasterer filtert jedes Bild bilinear ueber die ganze Flaeche (beim Schwenken die halbe CPU eines
     // Kerns je Bild); in Bewegung ungefiltert, in Ruhe wieder glatt.
-    readonly property bool _rough: GraphicsInfo.api === GraphicsInfo.Software && moveQuiet.running
+    readonly property bool _rough: GraphicsInfo.api === GraphicsInfo.Software
+                                   && (moveQuiet.running || App.layoutMoving)
     Timer { id: moveQuiet; interval: 150 }
     // Zoomschritte zaehlen nicht: jeder zeigt ein stehendes Bild, ungefiltert sah es 150 ms lang "frittiert" aus.
     property bool _zoomStep: false
-    function _moved() { if (GraphicsInfo.api === GraphicsInfo.Software && !_zoomStep) moveQuiet.restart() }
+    function _moved() {
+        if (GraphicsInfo.api === GraphicsInfo.Software && !_zoomStep && !App.layoutMoving) moveQuiet.restart()
+    }
 
     function commitEditing() { root.editCommitRev++ }
     function startImageExport() { root.editCtl.exportImage() }
@@ -118,7 +121,19 @@ Item {
     //  Notiz-Canvas malen im Zoom-Zug nicht je Rastung neu (je Notiz ein neuer Puffer in Zoomgroesse): bis 150 ms
     //  Ruhe skaliert die Szene ihr letztes Bild, dann malt jede einmal im neuen Massstab.
     property real notePaintScale: 1.0
-    onDispScaleChanged: if (!notePaintRest.running) root.notePaintScale = root.dispScale
+    onDispScaleChanged: if (!notePaintRest.running && !App.layoutMoving) root.notePaintScale = root.dispScale
+    onWidthChanged: if (root.docReady) App.noteLayoutMotion()
+    onHeightChanged: if (root.docReady) App.noteLayoutMotion()
+    Connections {
+        target: App
+        function onLayoutMovingChanged() {
+            if (App.layoutMoving) return
+            if (!notePaintRest.running) root.notePaintScale = root.dispScale
+            if (!decodeGrow.running) return
+            decodeGrow.stop()
+            if (root.decodeWant > root.decodeDim) root.decodeDim = root.decodeWant
+        }
+    }
     Timer { id: notePaintRest; interval: 150; onTriggered: root.notePaintScale = root.dispScale }
 
     function _clampScale(s) { return Math.max(root.minScale, Math.min(s, root.maxScale)) }

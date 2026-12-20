@@ -172,6 +172,8 @@ add_library(mg_lib STATIC
     src/app/DrawnIconData.cpp
     src/app/DrawnIconItem.cpp
     src/app/ShadowItem.cpp
+    src/app/PaneDivider.cpp
+    src/app/PaneDivider.h
     src/app/PaneHost.cpp
     src/app/PaneHost.h
     src/app/PaneListModel.cpp
@@ -216,6 +218,8 @@ add_library(mg_lib STATIC
     src/core/AppSettings.h
     src/core/EditSidecar.cpp
     src/core/EditSidecar.h
+    src/core/LayoutMotion.cpp
+    src/core/LayoutMotion.h
     src/core/FileBrowseModel.cpp
     src/core/FileBrowseModel.h
     src/core/FolderImages.cpp

@@ -1,6 +1,7 @@
 #include "app/QmlTypes.h"
 
 #include "app/PaneController.h"
+#include "app/PaneDivider.h"
 #include "app/PaneHost.h"
 #include "audio/PlayQueue.h"
 #include "core/FileBrowseModel.h"
@@ -52,6 +53,7 @@ void registerQmlTypes() {
     //  Zwei-Fenster-Modus: `PaneHost` erzeugt je Hälfte den QML-Teilbaum mit eigenem Kontext.
     qmlRegisterType<PaneController>    ("MediaGallery", 1, 0, "PaneController");
     qmlRegisterType<PaneHost>          ("MediaGallery", 1, 0, "PaneHost");
+    qmlRegisterType<PaneDivider>       ("MediaGallery", 1, 0, "PaneDivider");
     //  Syntaxfaerbung: EINE Instanz je Text-Kachel.
     qmlRegisterType<mg::editor::CodeHighlighter>("MediaGallery", 1, 0, "CodeHighlighter");
     qmlRegisterType<mg::editor::TextGutter>("MediaGallery", 1, 0, "TextGutter");

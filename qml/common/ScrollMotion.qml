@@ -13,6 +13,14 @@ QtObject {
     readonly property bool running: takt.running
     property real to: 0
 
+    //  Gleichmaessiges Rollen (Randrollen beim Ziehen) in px/s, 0 = aus. Ein Gleiten geht vor, danach laeuft es weiter.
+    property real speed: 0
+    signal driven()
+    onSpeedChanged: {
+        if (motion.speed !== 0) motion._anlaufen()
+        else if (!motion._gleitet) takt.stop()
+    }
+
     //  Origin-bewusst: Listen verschieben ihren Anfang, wenn Zeilen dazukommen oder gehen.
     function minPos() { return (motion.horizontal ? motion.flickable.originX : motion.flickable.originY) ?? 0 }
     function maxPos() {
@@ -32,40 +40,63 @@ QtObject {
     }
 
     //  Vom laufenden Ziel aus, damit sich schnelle Rastungen addieren statt sich zu verwerfen.
-    function glideBy(delta) { motion.glideTo((motion.running ? motion.to : motion.pos()) + delta) }
+    function glideBy(delta, jetzt = Date.now()) {
+        const dauer = motion._rastDauer(delta * motion._rastung > 0 ? jetzt - motion._rastZeit : Infinity)
+        motion._rastung = delta
+        motion._rastZeit = jetzt
+        motion.glideTo((motion.running ? motion.to : motion.pos()) + delta, dauer)
+    }
+    //  Langsam gedreht kommt die naechste Rastung erst nach dem Ende der 180 ms: die Flaeche stand bei 300 ms Abstand die
+    //  halbe Zeit. Das Gleiten reicht deshalb bis ueber die erwartete naechste; ab 400 ms laeuft das wieder aus, einzelne
+    //  Rastungen bleiben kurz.
+    function _rastDauer(abstand) {
+        if (!(abstand < 650)) return 180
+        const lang = Math.max(180, Math.min(480, 1.5 * abstand))
+        return abstand <= 400 ? lang : lang - (lang - 180) * (abstand - 400) / 250
+    }
+    property real _rastung: 0
+    property real _rastZeit: 0
     //  Touchpad: kurz genug fuer den Finger, lang genug fuer die Luecken zwischen seinen Ereignissen (7-35 ms). Ohne
     //  Gleiten stand ein Drittel der Bilder still.
     function pan(delta) { motion.glideTo((motion.running ? motion.to : motion.pos()) + delta, 60) }
 
     function glideTo(ziel, dauer = 180) {
         const von = motion.pos()
-        const tempo = motion.running ? motion._tempo() : 0
+        const tempo = motion._gleitet ? motion._tempo() : 0
         motion.to = motion.clamp(ziel)
         const weg = motion.to - von
         if (weg === 0) { motion.stop(); return }
         motion._von = von
         motion._zeit = 0
-        motion._dichte = App.windowRatio(motion.flickable)
         //  Aus der Ruhe und bei Umkehr OutCubic (Anfangstempo 3 * Weg / Dauer), sonst im laufenden Tempo weiter.
         motion._start = tempo * weg > 0 ? tempo : 3 * weg / dauer
         //  Schneller als OutCubic liefe ueber das Ziel hinaus: dann kuerzer statt weiter.
         motion._dauer = Math.min(dauer, 3 * weg / motion._start)
+        motion._gleitet = true
+        motion._anlaufen()
+    }
+    function _anlaufen() {
         if (takt.running) return
         motion._letzte = motion._uhr = 0
+        motion._dichte = App.windowRatio(motion.flickable)
         takt.start()
     }
 
     //  Das Layout hat den Inhalt unter der Sicht verschoben: Bahn und Ziel wandern mit.
     function shift(um, zielMit) {
         motion.setPos(motion.pos() + um)
-        if (!motion.running) return
+        if (!motion._gleitet) return
         motion._von += um
         if (zielMit) motion.to += um
         else motion.glideTo(motion.to)
     }
 
-    function stop() { takt.stop() }
+    function stop() {
+        motion._gleitet = false
+        if (motion.speed === 0) takt.stop()
+    }
 
+    property bool _gleitet: false
     property real _dichte: 1
     property real _von: 0
     property real _start: 0
@@ -78,7 +109,16 @@ QtObject {
         const s = Math.min(1, motion._zeit / motion._dauer)
         return motion._start * (1 - 4 * s + 3 * s * s) + (motion.to - motion._von) / motion._dauer * 6 * (s - s * s)
     }
+    //  `to` fuehrt die ungerundete Lage, sonst verschluckte das Runden langsame Schritte. Nach einem Haenger hoechstens
+    //  50 ms auf einmal, kein Sprung.
+    function _treiben(dt) {
+        const ab = Math.abs(motion.pos() - motion.to) < 1 ? motion.to : motion.pos()
+        motion.to = motion.clamp(ab + motion.speed * Math.min(50, dt) / 1000)
+        motion.setPos(motion._raster(motion.to))
+        motion.driven()
+    }
     function _schritt(dt) {
+        if (!motion._gleitet) { motion._treiben(dt); return }
         motion._zeit += dt
         const s = Math.min(1, motion._zeit / motion._dauer)
         if (s >= 1) motion.stop()

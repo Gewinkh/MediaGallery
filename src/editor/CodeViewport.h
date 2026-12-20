@@ -85,7 +85,6 @@ private:
     bool m_eigenerCursor = true;        // ein cursorDelegate zeichnet sich selbst
     bool m_sichtGenommen = false;       // ItemObservesViewport der TextArea abgeschaltet, beim Abgeben zurueck
     QTimer m_blink;
-    QTimer m_zugRuhe;
     bool m_imZug = false;               // Breite aendert sich gerade: nur die Sicht rastern
     bool m_breiteFaellig = false;
     std::atomic<int> m_gebaut{0};

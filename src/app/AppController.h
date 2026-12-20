@@ -83,6 +83,8 @@ class AppController : public QObject {
     Q_PROPERTY(int paneCount READ paneCount NOTIFY panesChanged)
     Q_PROPERTY(int focusedPaneIndex READ focusedPaneIndex NOTIFY panesChanged)
     Q_PROPERTY(qreal paneSplit READ paneSplit WRITE setPaneSplit NOTIFY paneSplitChanged)
+    //  Breiten in Bewegung (Teiler, Fensterrand), s. `LayoutMotion`: solange zeigen die Ansichten ihre Vorschau.
+    Q_PROPERTY(bool layoutMoving READ layoutMoving NOTIFY layoutMovingChanged)
     Q_PROPERTY(int settingsPaneIndex READ settingsPaneIndex NOTIFY panesChanged)
     // Der ganze Baum als FLACHE Zeilenliste in Anzeigereihenfolge - flach, weil beide Verbraucher flach sind.
     // Verschachtelt zwänge es beide zu geschachtelten Repeatern, über deren Grenzen hinweg sich nichts ziehen ließe.
@@ -143,6 +145,7 @@ public:
     // Der ordnerbezogene Zustand gehört der HÄLFTE (`PaneController`), nicht dieser Fassade: `setFocusedPane` sagt,
     // welche gemeint ist, und alle Wege unten reichen dorthin weiter - bestehendes QML bleibt gültig.
     explicit AppController(ISettings& settings, QObject* parent = nullptr);
+    ~AppController() override;
 
     void setFocusedPane(PaneController* pane);
     PaneController* focusedPane() const { return m_pane; }
@@ -424,6 +427,7 @@ signals:
     void savedFoldersChanged();
     void panesChanged();
     void paneSplitChanged();
+    void layoutMovingChanged();
     void tileDragActiveChanged();
     //  Mausrad WAEHREND eines Zuges - `angleDelta().y()`. Die Galerie scrollt
     //  daraufhin selbst. Kommt nichts an, hat die Plattform das Rad im Zug
@@ -515,9 +519,16 @@ private:
     int              m_settingsPane = -1;
 
 public:
-    qreal paneSplit() const;
+    qreal paneSplit() const { return m_paneSplit; }
     void  setPaneSplit(qreal v);
+    //  Zug am Teiler: je Schritt nur die Lage, gemerkt wird sie beim Loslassen.
+    Q_INVOKABLE void movePaneSplit(qreal v);
+    Q_INVOKABLE void settlePaneSplit();
+    bool layoutMoving() const;
+    Q_INVOKABLE void noteLayoutMotion();
 private:
+    void savePaneSplit();
+    qreal          m_paneSplit = 0.5;
     bool           m_tileDragActive = false;
     // Was WIR zuletzt kopiert haben: die Systemablage liefert eine lange Adressliste nicht vollständig zurück
     // (gemessen auf KDE/Wayland: 29 abgelegt, 3 wiedergelesen). Solange wir Eigentümer sind, gilt diese Liste.

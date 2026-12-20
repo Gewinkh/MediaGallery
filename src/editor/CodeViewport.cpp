@@ -1,6 +1,7 @@
 #include "editor/CodeViewport.h"
 
 #include "editor/SteppedLayout.h"
+#include "core/LayoutMotion.h"
 #include "core/MemoryUtils.h"
 
 #include <QAbstractTextDocumentLayout>
@@ -34,8 +35,6 @@ namespace {
 
 //  Vorlauf ober- und unterhalb als Anteil der Sichthoehe: 0,25 hielt 52-55 Bilder/s bei 10 MB Bildern, 1 kostete das Doppelte.
 constexpr qreal kVorlauf = 0.25;
-//  So lange nach einer Breitenaenderung rastert nur die Sicht: ein Zug verwirft jedes Bild im naechsten Schritt.
-constexpr int kZugRuheMs = 60;
 
 //  Ein gerastertes Stueck eines Blocks und alles, woraus es entstand; weicht eines davon ab, wird neu gerastert.
 struct Teil {
@@ -409,9 +408,8 @@ void heapBewegung(bool an) {
 CodeViewport::CodeViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFlag(ItemHasContents);
     m_masken = qEnvironmentVariable("MG_EDITOR_MASKEN") != QLatin1String("0");
-    m_zugRuhe.setSingleShot(true);
-    m_zugRuhe.setInterval(kZugRuheMs);
-    connect(&m_zugRuhe, &QTimer::timeout, this, [this] {
+    connect(&LayoutMotion::instance(), &LayoutMotion::movingChanged, this, [this](bool bewegt) {
+        if (bewegt || !m_imZug) return;
         m_imZug = false;
         heapBewegung(false);
         follow(true);
@@ -498,9 +496,11 @@ void CodeViewport::pruefeAktiv() {
         for (const char* name : {"cursorRectangle", "cursorVisible", "cursorDelegate"}) an(name, "readCursor()");
         //  Eine neue Breite bricht nur einen Teil der Bloecke anders um; die uebrigen Bilder prueft die Zeilenlage.
         m_conns << connect(m_text, &QQuickItem::widthChanged, this, [this] {
-            if (!m_imZug) heapBewegung(true);
-            m_imZug = true;
-            m_zugRuhe.start();
+            //  Im Zug rastert nur die Sicht: der naechste Schritt verwirft jedes Bild.
+            if (!m_imZug && LayoutMotion::instance().moving()) {
+                heapBewegung(true);
+                m_imZug = true;
+            }
             m_schmutz = true;
             follow(true);
             update();

@@ -236,7 +236,8 @@ Rectangle {
 
     // Der Software-Rasterer filtert jede Vorschau bilinear, das ist die halbe Bildzeit beim Rollen und beim Ziehen am
     // Teiler (Skalierung != 1); in Bewegung sieht man das ungefilterte Bild nicht, nach der Ruhe wird alles wieder weich.
-    readonly property bool _roughThumbs: GraphicsInfo.api === GraphicsInfo.Software && _inBewegung
+    readonly property bool _roughThumbs: GraphicsInfo.api === GraphicsInfo.Software
+                                         && (_inBewegung || App.layoutMoving)
     //  Nicht an `running` binden: restart() meldet es zweimal, jeder Teiler- oder Rollschritt schaltete jede Kachel hin und her.
     property bool _inBewegung: false
     Timer { id: scrollQuiet; interval: 150; onTriggered: root._inBewegung = false }
@@ -275,10 +276,18 @@ Rectangle {
     onWidthChanged: {
         _reportTileLimit()
         if (!visible) return
-        _bewegt()
+        App.noteLayoutMotion()
         if (!breiteRuhe.running) { root._breiteUebergeben(); breiteRuhe.start() }
     }
     onVisibleChanged: if (visible && root._spaltenBreite !== width) root._breiteUebergeben()
+    Connections {
+        target: App
+        function onLayoutMovingChanged() {
+            if (App.layoutMoving || !root.visible || root._spaltenBreite === root.width) return
+            breiteRuhe.stop()
+            root._breiteUebergeben()
+        }
+    }
     onHeightChanged: _reportTileLimit()
     Component.onCompleted: _reportTileLimit()
 
@@ -1385,7 +1394,6 @@ Rectangle {
         dragPayload.Drag.active = true
         App.endTileDrag()
         galleryDrop.autoDir = 0
-        autoScroll.stop()
         root.hoverFolder = ""
     }
 
@@ -1398,10 +1406,10 @@ Rectangle {
         // Compositor. Gemessen (MG_DRAGLOG, echter Zug): 892 DragMove, aber kein einziges Wheel und kein MouseMove.
         // Das Tempo wächst mit der Nähe zum Rand - mit fester Geschwindigkeit war der Effekt zu leicht zu übersehen.
         readonly property int edgeZone: 72
-        readonly property int minStep: 4
-        readonly property int maxStep: 34
+        readonly property int minSpeed: 250     // px/s
+        readonly property int maxSpeed: 2125
         property int  autoDir: 0         // −1 hoch · 0 aus · +1 runter
-        property real autoStep: 0        // Pixel je Takt
+        property real autoSpeed: 0
         //  Letzte bekannte Zeigerposition: waehrend die Ansicht von selbst
         //  scrollt, bewegt sich der Zeiger nicht - das Ziel muss trotzdem
         //  laufend neu bestimmt werden, und zwar an SEINER Stelle.
@@ -1440,57 +1448,31 @@ Rectangle {
             } else {
                 galleryDrop.autoDir = 0
             }
-            galleryDrop.autoStep = galleryDrop.minStep
-                                 + (galleryDrop.maxStep - galleryDrop.minStep)
-                                   * Math.max(0, Math.min(1, depth))
+            galleryDrop.autoSpeed = galleryDrop.minSpeed
+                                  + (galleryDrop.maxSpeed - galleryDrop.minSpeed)
+                                    * Math.max(0, Math.min(1, depth))
             if (galleryDrop.logging && galleryDrop.autoDir !== 0
                 && galleryDrop.moves % 20 === 1)
                 console.log("[MG_DRAGLOG] Randzone: Richtung "
-                            + galleryDrop.autoDir + ", Schritt "
-                            + Math.round(galleryDrop.autoStep))
+                            + galleryDrop.autoDir + ", px/s "
+                            + Math.round(galleryDrop.autoSpeed))
         }
-        // Der Takt läuft während des GANZEN Zuges: ihn bei jedem Wackeln über die Zonengrenze zu stoppen und neu zu
-        // starten machte das Scrollen ruckelig, und ein 16-ms-Timer, der meistens nichts tut, kostet nichts.
-        onEntered: {
-            galleryDrop.autoDir = 0
-            autoScroll.start()
-        }
+        onEntered: galleryDrop.autoDir = 0
         onExited: {
             root.hoverFolder = ""
             galleryDrop.autoDir = 0
-            autoScroll.stop()
         }
 
-        //  Ein Takt statt einer Animation: die Richtung kann sich bei jeder
-        //  Bewegung ändern, und die Ansicht soll dabei nicht nachschwingen.
-        Timer {
-            id: autoScroll
-            interval: 16
-            repeat: true
-            onTriggered: {
-                if (galleryDrop.autoDir === 0) return        // laeuft weiter, tut nichts
-                const v = root.clampContentY(
-                    grid.contentY + galleryDrop.autoDir * galleryDrop.autoStep)
-                if (galleryDrop.logging) {
-                    galleryDrop.ticks++
-                    if (galleryDrop.ticks % 20 === 1)
-                        console.log("[MG_DRAGLOG] Scroll-Takt #" + galleryDrop.ticks
-                                    + " contentY " + Math.round(grid.contentY)
-                                    + " -> " + Math.round(v)
-                                    + " (Grenzen " + Math.round(root.minContentY)
-                                    + ".." + Math.round(root.maxContentY) + ")")
-                }
-                if (Math.abs(v - grid.contentY) < 0.5) return   // am Anschlag
-                grid.contentY = v
-                //  Unter dem Zeiger liegt jetzt ein anderer Ordner - bestimmt
-                //  an seiner ZULETZT BEKANNTEN Stelle, nicht in der Mitte.
-                const f = root.folderAtPoint(galleryDrop.lastX, galleryDrop.lastY)
-                if (f !== root.hoverFolder) root.hoverFolder = f
-            }
+        //  Unter dem stehenden Zeiger liegt nach jedem Rollschritt ein anderer Ordner.
+        function edgeMoved() {
+            if (galleryDrop.logging && ++galleryDrop.ticks % 20 === 1)
+                console.log("[MG_DRAGLOG] Rollschritt #" + galleryDrop.ticks + " contentY " + Math.round(grid.contentY)
+                            + " (Grenzen " + Math.round(root.minContentY) + ".." + Math.round(root.maxContentY) + ")")
+            const f = root.folderAtPoint(galleryDrop.lastX, galleryDrop.lastY)
+            if (f !== root.hoverFolder) root.hoverFolder = f
         }
 
         onDropped: function(drop) {
-            autoScroll.stop()
             galleryDrop.autoDir = 0
             const target = root.folderAtPoint(drop.x, drop.y)
             root.hoverFolder = ""
@@ -1539,6 +1521,8 @@ Rectangle {
         id: gridWheel
         flickable: grid
         parent: root
+        edgeSpeed: galleryDrop.autoDir * galleryDrop.autoSpeed
+        onEdgeMoved: galleryDrop.edgeMoved()
         intercept: function(wheel) {
             if (!(wheel.modifiers & Qt.ControlModifier)) return false
             // Im Listen-Modus wächst die ZEILENHÖHE, nicht die Kachel: sonst tat sich beim Zoomen sichtbar nichts.

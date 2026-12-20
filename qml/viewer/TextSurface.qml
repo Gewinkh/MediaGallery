@@ -400,7 +400,6 @@ Item {
     property real _umbruchBreite: 0
     property real _umbruchJeZeichen: 0.00035
     function _umbruchSetzen() {
-        umbruchRuhe.stop()
         if (flick.width === root._umbruchBreite) return
         root._obenHalten(function () { root._umbruchBreite = flick.width })
     }
@@ -417,7 +416,10 @@ Item {
             flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height,
                                                   editor.positionToRectangle(oben).y + versatz))
     }
-    Timer { id: umbruchRuhe; interval: 150; onTriggered: root._umbruchSetzen() }
+    Connections {
+        target: App
+        function onLayoutMovingChanged() { if (!App.layoutMoving) root._umbruchSetzen() }
+    }
     // Das gestufte Layout ersetzt Schaetzungen ueber der Sicht durch echte Hoehen: die oberste Zeile bleibt stehen.
     Connections {
         target: syntax
@@ -434,6 +436,8 @@ Item {
     Connections {
         target: flick
         function onContentYChanged() { codeSicht._obenMelden() }
+        //  Die erste Breite beim Oeffnen ist keine Bewegung, sonst stuende der Text kurz roh da.
+        function onWidthChanged() { if (editor.length > 0) App.noteLayoutMotion() }
     }
     Connections {
         target: editor
@@ -458,8 +462,6 @@ Item {
 
     // Gerechnet wird über die SZENEN-Position: `point.position` steht in Koordinaten des Textfeldes, und das
     // wandert beim Rollen unter dem stillstehenden Zeiger weg - der Abstand wäre nach dem ersten Schritt falsch.
-    property real _ziehTick: 0
-
     readonly property real _ziehAbstand: {
         if (!zieher.active) return 0
         const y = flick.mapFromItem(null, zieher.point.scenePosition).y
@@ -538,38 +540,6 @@ Item {
         tabWidth: Editor.tabWidth
         backgroundColor: Editor.gutterBackground
         markerColor: Editor.gutterText
-    }
-
-    Timer {
-        id: ziehRoller
-        interval: 16                       // rund ein Bild
-        repeat: true
-        running: zieher.active && root._ziehAbstand !== 0
-        // Gerollt wird nach VERGANGENER ZEIT, nicht je Auslösung: ein Zeitgeber feuert je nach Last unterschiedlich
-        // oft (gemessen: 38 Schritte in 0,60 s, Summe der Zeitschritte 0,608 s). KEIN Zurücksetzen bei `running` - die
-        // Bedingung flackert während des Rollens, und jedes Flackern liess `dt` beim Ersatzwert (gemessen 0.016).
-        onTriggered: {
-            const jetzt = Date.now()
-            const vorher = root._ziehTick
-            const dt = vorher > 0 ? Math.min(0.05, (jetzt - vorher) / 1000) : 0.016
-            root._ziehTick = jetzt
-
-            const weg = root._ziehAbstand
-            const proSekunde = Math.min(1800, 150 + Math.abs(weg) * 12)
-            const tempo = proSekunde * dt * (weg < 0 ? -1 : 1)
-            const ziel = Math.max(0, Math.min(flick.contentHeight - flick.height,
-                                              flick.contentY + tempo))
-            if (ziel === flick.contentY) return
-            flick.contentY = ziel
-            // Die Auswahl muss mitziehen, sonst rollt nur die Ansicht. Sie endet an der letzten SICHTBAREN Zeile, nicht
-            // beim Zeiger: sonst rollt `_cursorInsSichtfeld` hinterher (gemessen 1500 px/s, wo 250 gewollt waren).
-            const p = editor.mapFromItem(null, zieher.point.scenePosition)
-            const yInnen = Math.max(flick.contentY + 1,
-                                    Math.min(flick.contentY + flick.height - 1, p.y))
-            editor.moveCursorSelection(editor.positionAt(p.x, yInnen),
-                                       TextEdit.SelectCharacters)
-            flick.contentY = ziel
-        }
     }
 
     // Übersichtsspalte ("Minimap") zeigt die ganze Datei verkleinert und lässt sich darin scrollen. Sie liegt über
@@ -756,8 +726,9 @@ Item {
                 viewLeft: flick.contentX - editor.x
                 viewWidth: flick.width
                 onBreiteFaellig: {
-                    if (root._wrap && !syntax.steppedLayout && root._umbruchJeZeichen * editor.length > 8) umbruchRuhe.restart()
-                    else root._umbruchSetzen()
+                    if (App.layoutMoving && root._wrap && !syntax.steppedLayout
+                        && root._umbruchJeZeichen * editor.length > 8) return
+                    root._umbruchSetzen()
                 }
             }
             wrapMode: root._wrap ? TextEdit.Wrap : TextEdit.NoWrap
@@ -1177,6 +1148,17 @@ Item {
         z: 0
         stepFactor: 0.5
         crossFactor: 0.25
+        edgeSpeed: root._ziehAbstand === 0 ? 0
+                   : Math.sign(root._ziehAbstand) * Math.min(1800, 150 + Math.abs(root._ziehAbstand) * 12)
+        // Die Auswahl muss mitziehen, sonst rollt nur die Ansicht. Sie endet an der letzten SICHTBAREN Zeile, nicht
+        // beim Zeiger: sonst rollt `_cursorInsSichtfeld` hinterher (gemessen 1500 px/s, wo 250 gewollt waren).
+        onEdgeMoved: {
+            const y = flick.contentY
+            const p = editor.mapFromItem(null, zieher.point.scenePosition)
+            editor.moveCursorSelection(editor.positionAt(p.x, Math.max(y + 1, Math.min(y + flick.height - 1, p.y))),
+                                       TextEdit.SelectCharacters)
+            flick.contentY = y
+        }
         intercept: function (wheel) {
             root._haltLoesen()
             return false

@@ -414,8 +414,14 @@ ApplicationWindow {
                 onCentroidChanged: {
                     if (!active || paneArea.width <= 0) return
                     var p = paneArea.mapFromItem(null, centroid.scenePosition.x, 0)
-                    App.paneSplit = p.x / paneArea.width
+                    dividerSteps.moveTo(p.x / paneArea.width)
                 }
+                onActiveChanged: if (!active) dividerSteps.drop()
+            }
+            PaneDivider {
+                id: dividerSteps
+                onStepped: (split) => App.movePaneSplit(split)
+                onDropped: App.settlePaneSplit()
             }
         }
     }

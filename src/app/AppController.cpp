@@ -4,6 +4,7 @@
 #include "app/PaneListModel.h"
 #include "app/StartTarget.h"
 #include "tags/TagController.h"
+#include "core/LayoutMotion.h"
 #include "core/PathUtils.h"
 
 #include "core/SpellChecker.h"
@@ -47,6 +48,7 @@
 AppController::AppController(ISettings& settings, QObject* parent)
     : QObject(parent)
     , m_settings(settings)
+    , m_paneSplit(settings.paneSplit())
 {
     // Wachhund über die Zwischenablage: kopiert ein anderes Programm, verliert unsere gemerkte Dateiliste ihre
     // Gültigkeit. Die eigene Änderung wird über `m_clipSelfSet` durchgelassen - sie kommt als dasselbe Signal zurück.
@@ -70,8 +72,13 @@ AppController::AppController(ISettings& settings, QObject* parent)
     connect(&FrameClock::instance(), &FrameClock::changed, this, &AppController::frameRateChanged);
     connect(&as, &AppSettings::autoSaveSettingsChanged, this, &AppController::autoSaveChanged);
 
+    connect(&LayoutMotion::instance(), &LayoutMotion::movingChanged, this, &AppController::layoutMovingChanged);
+
     m_panesModel = new PaneListModel(m_panes, this);
 }
+
+//  Beendet, waehrend der Teiler noch gehalten wird: die letzte Lage gilt trotzdem.
+AppController::~AppController() { savePaneSplit(); }
 
 // Diese Fassade hat keinen eigenen Ordner; sie zeigt auf die Hälfte, in der gerade gearbeitet wird. Beim
 // Wechsel werden die Signale umgehängt - sonst zeigte das Menü den Ordner der anderen Hälfte.
@@ -258,12 +265,31 @@ void AppController::setSettingsPaneIndex(int index) {
     emit panesChanged();
 }
 
-qreal AppController::paneSplit() const { return m_settings.paneSplit(); }
-void  AppController::setPaneSplit(qreal v) {
-    if (qFuzzyCompare(m_settings.paneSplit(), qBound(0.15, v, 0.85))) return;
-    m_settings.setPaneSplit(v);
+void AppController::setPaneSplit(qreal v) {
+    movePaneSplit(v);
+    savePaneSplit();
+}
+
+void AppController::movePaneSplit(qreal v) {
+    v = qBound(0.15, v, 0.85);
+    if (qFuzzyCompare(m_paneSplit, v)) return;
+    m_paneSplit = v;
+    //  Vor der Meldung: schon der erste Schritt soll die Vorschau treffen, nicht die volle Auslegung.
+    LayoutMotion::instance().poke();
     emit paneSplitChanged();
 }
+
+void AppController::savePaneSplit() {
+    if (!qFuzzyCompare(m_settings.paneSplit(), m_paneSplit)) m_settings.setPaneSplit(m_paneSplit);
+}
+
+void AppController::settlePaneSplit() {
+    savePaneSplit();
+    LayoutMotion::instance().settle();
+}
+
+bool AppController::layoutMoving() const { return LayoutMotion::instance().moving(); }
+void AppController::noteLayoutMotion() { LayoutMotion::instance().poke(); }
 
 QString AppController::currentFolder() const {
     return m_pane ? m_pane->currentFolder() : QString();
@@ -1713,6 +1739,7 @@ void AppController::saveWindowState(int w, int h, int x, int y, bool maximized) 
         m_settings.setWindowSize(QSize(w, h));
         m_settings.setWindowPos(QPoint(x, y));
     }
+    savePaneSplit();
     m_settings.sync();
     if (m_pane) m_pane->folderService().saveCurrentFolder();
     //  Beide Ordner ueber denselben Weg (s. `persistPaneFolders`).

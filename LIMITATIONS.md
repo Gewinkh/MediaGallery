@@ -58,6 +58,15 @@ Workaround: the *Performance* power profile keeps the processor fast; with the a
 frame rate, slow scrolling there showed no late frames in the tested views on the laptop's
 144 Hz screen.
 
+**Scrolling slowly with the mouse wheel takes more processor time than it used to.**
+Why: slow notches now flow into each other, so the app also draws during the pauses in
+which the view used to stand still. Measured in software mode on the laptop's 144 Hz
+screen with the *Balanced* power profile, in percent of one processor core: with notches
+300 ms apart the gallery went from 37 to 52 % and the text editor from 42 to 59 %, with
+notches 200 ms apart from 51 to 53 % and from 58 to 61 %. This is the deliberate price of
+the smoother motion; when nothing moves, the app uses no more than before.
+Workaround: none in the app.
+
 **On Linux, videos are decoded by the processor, not the graphics card.**
 Why: on laptops with two graphics chips the graphics card's decoder could hang
 and freeze the app. It uses about as much battery; a 4K video takes most of one

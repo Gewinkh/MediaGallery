@@ -120,7 +120,6 @@ Item {
     property real _breiteJeZeichen: 0.0005
     readonly property bool _gross: root._breiteJeZeichen * doc.length > 8
     function _breiteSetzen() {
-        breitenRuhe.stop()
         if (view.layoutWidth === root._sollBreite) return
         const obenY = Math.max(0, flick.contentY - sicht.y)
         const oben = doc.positionAt(0, obenY)
@@ -133,16 +132,22 @@ Item {
             flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height),
                                                   sicht.y + doc.positionToRectangle(oben).y + versatz))
     }
+    function _breiteOffen() { return view.layoutWidth > 0 && view.ready && view.layoutWidth !== root._sollBreite }
     function _breiteFolgen() {
-        if (view.layoutWidth <= 0 || !view.ready || view.layoutWidth === root._sollBreite) breitenRuhe.stop()
-        else if (root._gross) breitenRuhe.restart()
+        if (!root._breiteOffen()) return
+        if (root._gross) App.noteLayoutMotion()
         else root._breiteSetzen()
     }
     on_SollBreiteChanged: root._breiteFolgen()
     //  Beim zweiten Oeffnen kam die Quelle vor der Breite: gebaut wurde fuer 40 px (duenne Spalte), dann ein zweites Mal.
     property bool _breiteDa: false
     Component.onCompleted: if (flick.width > 0) root._breiteDa = true
-    Timer { id: breitenRuhe; interval: 200; onTriggered: view.relayout() }
+    Connections {
+        target: App
+        function onLayoutMovingChanged() {
+            if (!App.layoutMoving && root._gross && root._breiteOffen()) view.relayout()
+        }
+    }
     // Verdeckt (Rohtext vorn) kam keine Breite an; beim Zeigen gleich neu auslegen statt nach der Pause.
     onVisibleChanged: {
         if (!visible || view.layoutWidth <= 0 || view.layoutWidth === root._sollBreite) return

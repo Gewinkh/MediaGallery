@@ -1,6 +1,7 @@
 #include "editor/MarkdownView.h"
 
 #include "core/AppSettings.h"
+#include "core/LayoutMotion.h"
 #include "core/PathUtils.h"
 #include "core/Strings.h"
 #include "core/TextEncoding.h"
@@ -10,7 +11,6 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QClipboard>
-#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -40,7 +40,6 @@
 #include <QTextCursor>
 #include <QTextLayout>
 #include <QTextList>
-#include <QTimer>
 #include <QTextDocument>
 #include <QTextFrame>
 #include <QTextTable>
@@ -911,6 +910,12 @@ MarkdownViewport::MarkdownViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFiltersChildMouseEvents(true);
     //  Nach dem Griff eines Diagramm-Zugs gehen Zug und Loslassen an die Ansicht; ohne Knopf stellte Qt sie nie zu.
     setAcceptedMouseButtons(Qt::LeftButton);
+    connect(&LayoutMotion::instance(), &LayoutMotion::movingChanged, this, [this](bool bewegt) {
+        const md::RenderedDocument* d = m_view ? m_view->shownDocument() : nullptr;
+        if (bewegt || !d || d->diagramme.isEmpty() || m_revision != m_view->revision()) return;
+        for (const auto& g : d->diagramme) m_neu << g.block.blockNumber();
+        update();
+    });
 }
 
 //  Qts Treffer im Abstand zwischen Absaetzen oder im Kopf eines Code-Kastens springt an Anfang bzw. Ende eines Blocks,
@@ -1632,8 +1637,6 @@ namespace {
 // zeichnete er ohne die Lage der Ansicht. Die Bildtexturen bleiben bis zum naechsten Dokument.
 // Diagramme malt ein eigener Faden in der sichtbaren Groesse; bis das Bild kommt, steht das alte verschoben bzw.
 // skaliert. Eine neue Groesse (Teiler) wird erst gemalt, wenn sie steht. Die Texturen gehen mit ihrem Teil.
-constexpr int kDiagrammRuheMs = 50;   // drei Bilder ohne neue Groesse gelten als Ruhe
-
 constexpr int kDiagrammKachel = 512;   // Geraetezeilen je Kachel eines hohen Diagramms
 
 struct DiagrammTextur {
@@ -1656,9 +1659,7 @@ struct DiagrammAuftrag {
 struct DiagrammStand {
     QHash<size_t, DiagrammTextur> texturen;
     QHash<size_t, QSize> wunsch;
-    QHash<size_t, qint64> wechsel;   // letzte Groessenaenderung, ms
     QHash<size_t, int> bau;          // je Diagramm: wie oft sein Teil gebaut wurde
-    QList<int> spaeter;   // Bloecke, die nach der Ruhe neu gebaut werden
     QList<DiagrammAuftrag> auftraege;
     size_t zuletzt = 0;   // Schluessel des Diagramms im zuletzt gebauten Teil
     //  Formelbilder je Name und Massstab; fallen mit dem letzten Teil, der sie zeigt (sonst +6-8 MB beim Rollen).
@@ -1875,12 +1876,9 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
         const qreal grund = vorschau ? vor.grund * px.width() / lage.width() : md::diagrammGrund(bf, px.width());
         const QPointF ecke = vorschau ? lage.topLeft() : QPointF(lage.x(), pos.y() + z.y() + z.ascent() - lage.height());
         QSize& wunsch = ds.wunsch[basis];
-        //  Zoom, Zug, das erste Bild und eine einzelne neue Groesse (fertiges Layout) sofort; folgen Groessen dicht
-        //  aufeinander (Teiler mit Vorschau), erst wenn die letzte 50 ms steht.
-        const qint64 jetzt = QDateTime::currentMSecsSinceEpoch();
-        qint64& wechsel = ds.wechsel[basis];
-        const bool ruhig = jetzt - wechsel >= kDiagrammRuheMs;
-        if (wunsch != px) wechsel = jetzt;
+        //  Zoom, Zug, das erste Bild und eine einzelne neue Groesse sofort; am Teiler und Fensterrand erst nach der
+        //  Bewegung, dann meldet sie die Bloecke neu.
+        const bool ruhig = !LayoutMotion::instance().moving();
         wunsch = px;
         md::DiagrammSicht s = sicht;
         const qreal m = md::diagrammBegrenzen(*dg, QSizeF(px), grund, s);
@@ -1918,8 +1916,6 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
                 if (!t.tex || t.abbild.stand != sicht.stand || ruhig) {
                     ds.auftraege.append({schluessel, index, px, band, sicht, grund});
                     ds.mal->laeuft.insert(schluessel);
-                } else {
-                    ds.spaeter.append(block.blockNumber());
                 }
             }
         }
@@ -2121,7 +2117,6 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
             qDeleteAll(w->diagramme.formeln);
             w->diagramme.formeln.clear();
             //  Diagrammtexturen haengen am Inhalt, nicht am Dokument: was das neue zeigt, bleibt.
-            w->diagramme.spaeter.clear();
         }
         for (auto it = w->teile.begin(); it != w->teile.end(); ++it) w->weg(it);
         w->teile.clear();
@@ -2269,7 +2264,6 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         it = w->diagramme.formeln.erase(it);
     }
     w->diagramme.wunsch.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
-    w->diagramme.wechsel.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
     w->diagramme.bau.removeIf([&](const auto& e) { return !gezeigt.contains(e.key()); });
     for (const DiagrammAuftrag& a : std::exchange(w->diagramme.auftraege, {})) {
         m_malPool.start(new DiagrammMalen(this, doc->diagramme[a.diagramm], doc->diagrammFarben, doc->diagrammeGeschwungen, a,
@@ -2286,14 +2280,6 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     }
     //  Aus dem Renderfaden nur ueber die Schlange: update() gehoert dem GUI-Faden.
     if (offen) QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
-    if (!w->diagramme.spaeter.isEmpty()) {
-        QMetaObject::invokeMethod(this, [this, bloecke = std::exchange(w->diagramme.spaeter, {})] {
-            QTimer::singleShot(kDiagrammRuheMs, this, [this, bloecke] {
-                m_neu.append(bloecke);
-                update();
-            });
-        }, Qt::QueuedConnection);
-    }
     return w;
 }
 

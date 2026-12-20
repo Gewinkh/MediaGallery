@@ -150,9 +150,8 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **New**: **Scroll speed**: *Settings ▸ View* now offers a five-step speed slider from 0.5× to 3× for mouse wheels and touchpads across all views.
-- **Improvement**: **Even scrolling**: Fast wheel movements now maintain a consistent speed instead of jumping at each notch. Touchpad scrolling stops about 0.07 seconds after your finger instead of 0.18 seconds.
-- **Fix**: **Tables**: Horizontal scrolling with a touchpad or tilting mouse wheel now follows the same direction as in the text editor.
+- **Improvement**: **Scrolling while dragging**: Dragging a file or text selection at the screen edge now scrolls at the monitor's full refresh rate, with consistent speed across different screens.
+- **Improvement**: **Split window**: Both halves now become sharp together immediately after moving the divider. Dragging the divider also uses less CPU.
 
 ---
 

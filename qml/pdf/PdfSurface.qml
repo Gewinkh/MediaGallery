@@ -46,7 +46,9 @@ Item {
     property bool   _resizing: false         // Resize-Phase aktiv -> updateCurrentPage gesperrt
     property bool   _restoring: false        // … und danach deterministisch wiederherstellen
     //  Teiler-Zug und Strg+Rad: bis zur Ruhe bleibt das alte Bild gestreckt, statt je Schritt jede Seite neu zu rechnen.
-    property bool   _groesseLaeuft: false
+    readonly property bool _groesseLaeuft: App.layoutMoving || root._zoomLaeuft
+    //  Nicht `zoomRuhe.running`: restart() meldet es zweimal, jede Rastung rechnete dann doch jede Seite neu.
+    property bool   _zoomLaeuft: false
 
     property real   topInset: 0
     property real   bottomInset: 0
@@ -979,7 +981,8 @@ Item {
     function setZoom(z) {
         var nz = Math.max(0.25, Math.min(4.0, z))
         if (Math.abs(nz - root.zoom) < 0.0001) return
-        root._groesseBewegt()
+        root._zoomLaeuft = true
+        zoomRuhe.restart()
         var midY = pages.contentY + pages.height / 2
         var page = pages.indexAt(pages.width / 2, midY)
         if (page < 0) page = root._stablePage
@@ -1095,14 +1098,21 @@ Item {
     }
     // Stabile Seite samt Innerseiten-Anteil ueber einen Resize retten. _resizing sperrt
     // updateCurrentPage fuer die ganze Phase; der Timer feuert erst am Ende.
-    function _groesseBewegt() {
-        root._groesseLaeuft = true
-        groesseRuhe.restart()
+    Timer { id: zoomRuhe; interval: 150; onTriggered: root._zoomLaeuft = false }
+    Connections {
+        target: App
+        function onLayoutMovingChanged() {
+            if (App.layoutMoving || !root._breiteBewegt) return
+            root._breiteBewegt = false
+            restorePageTimer.stop()
+            root._seiteZurueck()
+        }
     }
-    Timer { id: groesseRuhe; interval: 150; onTriggered: root._groesseLaeuft = false }
+    property bool _breiteBewegt: false
     function _preservePageAcrossResize() {
         if (!root.docReady) return
-        root._groesseBewegt()
+        App.noteLayoutMotion()
+        root._breiteBewegt = true
         if (!root._resizing) {
             root._resizing = true
             root._savePage = root._stablePage     // garantiert unverfälschte Seite
@@ -1116,24 +1126,25 @@ Item {
     Timer {
         id: restorePageTimer
         interval: 90                              // erst nach Ende des Resize-Bursts
-        onTriggered: {
-            if (!root.visible || pages.width <= 0 || pages.height <= 0)
-                return                            // versteckt -> onVisibleChanged holt nach
-            root._restoring = true
-            pages.forceLayout()                   // Geometrie deterministisch machen
-            pages.positionViewAtIndex(root._savePage, ListView.Beginning)
-            // Innerseiten-Anteil auf die neue Seitenhoehe anwenden und origin-bewusst klemmen.
-            var it = pages.itemAtIndex(root._savePage)
-            if (it && it.height > 0)
-                pages.contentY = root.clampContentY(it.y + root._saveFrac * it.height)
-            root.currentPage = root._savePage
-            root._stablePage = root._savePage
-            root._stableFrac = root._saveFrac
-            root.clampPanX()
-            root._restoring = false
-            root._resizing = false
-            root._reloading = false
-        }
+        onTriggered: root._seiteZurueck()
+    }
+    function _seiteZurueck() {
+        if (!root.visible || pages.width <= 0 || pages.height <= 0)
+            return                            // versteckt -> onVisibleChanged holt nach
+        root._restoring = true
+        pages.forceLayout()                   // Geometrie deterministisch machen
+        pages.positionViewAtIndex(root._savePage, ListView.Beginning)
+        // Innerseiten-Anteil auf die neue Seitenhoehe anwenden und origin-bewusst klemmen.
+        var it = pages.itemAtIndex(root._savePage)
+        if (it && it.height > 0)
+            pages.contentY = root.clampContentY(it.y + root._saveFrac * it.height)
+        root.currentPage = root._savePage
+        root._stablePage = root._savePage
+        root._stableFrac = root._saveFrac
+        root.clampPanX()
+        root._restoring = false
+        root._resizing = false
+        root._reloading = false
     }
 
     // Laedt das Auswahl-Dokument lazy; wird es erst beim Ziehen fertig, holt onReadyChanged die Auswahl nach.
@@ -2504,20 +2515,7 @@ Item {
                 }
 
                 // Randnaehe scrollt die Leiste weiter - sonst waere nur der Ausschnitt sortierbar.
-                Timer {
-                    id: thumbAutoScroll
-                    interval: 16; repeat: true
-                    running: thumbs.dragIndex >= 0 && dir !== 0
-                    property int dir: 0
-                    onTriggered: {
-                        var scrollable = thumbs.contentHeight - thumbs.height
-                        if (scrollable <= 0)
-                            return
-                        var minY = thumbs.originY
-                        var maxY = thumbs.originY + scrollable
-                        thumbs.contentY = Math.max(minY, Math.min(thumbs.contentY + dir * 6, maxY))
-                    }
-                }
+                property int edgeDir: 0
 
                 delegate: Item {
                     id: thumbCell
@@ -2599,7 +2597,7 @@ Item {
                                 const to   = thumbs.dropIndex
                                 thumbs.dragIndex = -1
                                 thumbs.dropIndex = -1
-                                thumbAutoScroll.dir = 0
+                                thumbs.edgeDir = 0
                                 if (from >= 0 && to >= 0 && from !== to) {
                                     root.commitEditing()
                                     root.editCtl.movePage(from, to)
@@ -2610,8 +2608,8 @@ Item {
                                 if (!active)
                                     return
                                 const ly = thumbs.mapFromItem(null, centroid.scenePosition).y
-                                thumbAutoScroll.dir = ly < 24 ? -1
-                                                   : ly > thumbs.height - 24 ? 1 : 0
+                                thumbs.edgeDir = ly < 24 ? -1
+                                               : ly > thumbs.height - 24 ? 1 : 0
                                 // indexAt() erwartet Inhaltskoordinaten - ueber das contentItem abbilden.
                                 const cy = thumbs.contentItem.mapFromItem(
                                                null, centroid.scenePosition).y
@@ -2659,7 +2657,7 @@ Item {
             }
 
             // Faengt als NoButton-MouseArea nur das Mausrad, laesst Klicks hindurch.
-            SmoothWheelArea { flickable: thumbs; stepFactor: 0.55 }
+            SmoothWheelArea { flickable: thumbs; stepFactor: 0.55; edgeSpeed: thumbs.edgeDir * 375 }
         }
 
         // Audio-Panel rechts, nur mit den Audios der aktuellen Seite; der Mini-Player laeuft weiter.
