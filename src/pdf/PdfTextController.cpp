@@ -103,6 +103,7 @@ void PdfTextController::adoptDocument(PdfDocShare::Lease doc, const QString& loc
 
     m_lease = std::move(doc);
     m_doc = m_lease.doc();
+    m_barPage = -1;
     if (m_doc) {
         m_activePath = localPath;
     } else {
@@ -141,6 +142,8 @@ void PdfTextController::releaseDocument() {
     if (m_doc) {
         m_lease.reset();
         m_doc = nullptr;
+        m_barPage = -1;
+        m_barLines = {};
         emit readyChanged();
     }
     clearSelection();
@@ -182,13 +185,19 @@ QVariantList PdfTextController::selectAllOnPage(int page) {
     return {};
 }
 
+static QRectF gespiegelt(const QRectF& r) { return QRectF(r.y(), r.x(), r.height(), r.width()); }
+
 QVariantList PdfTextController::pageTextRects(int page) const {
     if (!m_doc || page < 0 || page >= m_doc->pageCount())
         return {};
     const QSizeF ps = m_doc->pagePointSize(page);
     if (ps.isEmpty())
         return {};
-    return normRects(m_doc->getAllText(page), ps.width(), ps.height());
+    const BarLines& z = pageBarLines(page);
+    QList<QRectF> balken = z.lines;
+    if (z.vertical)
+        for (QRectF& r : balken) r = gespiegelt(r);
+    return normRects(balken, ps.width(), ps.height());
 }
 
 void PdfTextController::selectAllDocument() {
@@ -234,17 +243,156 @@ void PdfTextController::stepGatherAll() {
     }
 }
 
-//  bounds() liefert Rechteck-Polygone in Punkten (Ursprung oben-links)
-//  -> boundingRect()/Seitengroesse ergibt normalisierte [0..1]-Rects.
-QVariantList PdfTextController::normRects(const QPdfSelection& sel, double pageWidthPts,
-                                          double pageHeightPts) {
-    QVariantList rects;
-    if (!sel.isValid() || pageWidthPts <= 0.0 || pageHeightPts <= 0.0)
-        return rects;
+//  Kaesten einer Auswahl in Punkten, Ursprung oben-links.
+static QList<QRectF> glyphRects(const QPdfSelection& sel) {
+    QList<QRectF> out;
+    if (!sel.isValid())
+        return out;
     const QList<QPolygonF> bounds = sel.bounds();
-    rects.reserve(bounds.size());
-    for (const QPolygonF& poly : bounds) {
-        const QRectF r = poly.boundingRect();
+    out.reserve(bounds.size());
+    for (const QPolygonF& poly : bounds)
+        out.append(poly.boundingRect());
+    return out;
+}
+
+//  Lange Kaesten zeigen die Richtung selbst; bei einzelnen Zeichen zaehlt der Schritt zum naechsten.
+static bool textSenkrecht(const QList<QRectF>& g) {
+    qreal waag = 0.0, senk = 0.0;
+    for (qsizetype i = 0; i < g.size(); ++i) {
+        const QRectF& r = g[i];
+        if (r.width() > 3.0 * r.height())      waag += r.width();
+        else if (r.height() > 3.0 * r.width()) senk += r.height();
+        if (i + 1 == g.size())
+            break;
+        const QPointF d = g[i + 1].center() - r.center();
+        if (qAbs(d.x()) + qAbs(d.y()) < 3.0 * qMax(r.width(), r.height())) {
+            waag += qAbs(d.x());
+            senk += qAbs(d.y());
+        }
+    }
+    return senk > waag;
+}
+
+PdfTextController::BarLines PdfTextController::barLines(const QList<QRectF>& glyphs) {
+    QList<QRectF> g;
+    g.reserve(glyphs.size());
+    for (const QRectF& r : glyphs)
+        if (r.width() > 0.0 && r.height() > 0.0) g.append(r);
+    if (g.isEmpty())
+        return {};
+    const bool senkrecht = textSenkrecht(g);
+    if (senkrecht)
+        for (QRectF& r : g) r = gespiegelt(r);
+    //  Hohe Kaesten zuerst: sie legen die Zeilen fest, Punkt und Bindestrich ordnen sich danach ein.
+    std::stable_sort(g.begin(), g.end(), [](const QRectF& a, const QRectF& b) { return a.height() > b.height(); });
+    const qreal median = g[g.size() / 2].height();
+
+    struct Zeile { QRectF kern; QList<QRectF> teile; };
+    QList<Zeile> zeilen;
+    QList<QRectF> out;
+    for (const QRectF& r : std::as_const(g)) {
+        //  Quer zum uebrigen Text (Randvermerk): steht fuer sich, sonst zoege er die Zeilen daneben zusammen.
+        if (r.height() > 2.5 * median && r.height() > 3.0 * r.width()) { out.append(r); continue; }
+        const qreal m = r.center().y();
+        int ziel = -1;
+        qreal nah = 1e18;
+        for (int i = 0; i < zeilen.size(); ++i) {
+            const QRectF& k = zeilen[i].kern;
+            //  Initiale oder hohe Klammer neben mehreren Zeilen: nur, was auf ihrer Grundlinie steht.
+            const bool passt = k.height() > 1.8 * median
+                ? qAbs(r.bottom() - k.bottom()) <= 0.35 * k.height()
+                : m > k.top() - 0.25 * k.height() && m < k.bottom() + 0.25 * k.height();
+            const qreal d = qAbs(m - k.center().y());
+            if (passt && d < nah) { nah = d; ziel = i; }
+        }
+        if (ziel < 0) zeilen.append({ r, { r } });
+        else          zeilen[ziel].teile.append(r);
+    }
+
+    //  Eine Luecke breiter als ein grosser Wortabstand trennt Spalten und Tabellenzellen.
+    for (Zeile& z : zeilen) {
+        std::sort(z.teile.begin(), z.teile.end(), [](const QRectF& a, const QRectF& b) { return a.left() < b.left(); });
+        const qreal luecke = 1.5 * z.kern.height();
+        QRectF s = z.teile.first();
+        for (qsizetype i = 1; i < z.teile.size(); ++i) {
+            if (z.teile[i].left() - s.right() > luecke) { out.append(s); s = z.teile[i]; }
+            else s = s.united(z.teile[i]);
+        }
+        out.append(s);
+    }
+    std::sort(out.begin(), out.end(), [](const QRectF& a, const QRectF& b) { return a.top() < b.top(); });
+
+    //  Einer Zeile ohne Unterlaengen fehlt unten ein Stueck; die hoehere Nachbarzeile derselben Schrift gibt das Mass.
+    const auto nebeneinander = [](const QRectF& a, const QRectF& b) { return a.left() < b.right() && b.left() < a.right(); };
+    const QList<QRectF> eng = out;
+    for (qsizetype i = 0; i < eng.size(); ++i) {
+        qreal hoch = eng[i].height();
+        for (const QRectF& n : eng) {
+            const qreal fern = qAbs(n.center().y() - eng[i].center().y());
+            if (n.height() <= 1.45 * eng[i].height()
+                    && fern < (nebeneinander(n, eng[i]) ? 4.0 : 0.5) * eng[i].height())
+                hoch = qMax(hoch, n.height());
+        }
+        //  Senkrecht ist offen, auf welcher Seite die Unterlaenge laege.
+        if (senkrecht) out[i].moveTop(out[i].top() - (hoch - out[i].height()) / 2.0);
+        out[i].setHeight(hoch);
+        out[i].adjust(0.0, -0.08 * hoch, 0.0, 0.08 * hoch);
+    }
+    //  Ueberlappte Balken waeren doppelt getoent.
+    for (qsizetype i = 0; i < out.size(); ++i)
+        for (qsizetype j = i + 1; j < out.size(); ++j) {
+            QRectF& a = out[i];
+            QRectF& b = out[j];
+            if (b.top() < a.bottom() && b.top() > a.top() && b.bottom() > a.bottom() && nebeneinander(a, b)) {
+                const qreal mitte = qBound(eng[i].center().y(), (a.bottom() + b.top()) / 2.0, eng[j].center().y());
+                a.setBottom(mitte);
+                b.setTop(mitte);
+            }
+        }
+    return { out, senkrecht };
+}
+
+QList<QRectF> PdfTextController::barsFor(const BarLines& page, const QList<QRectF>& selected) {
+    const QList<QRectF>& lines = page.lines;
+    QList<QRectF> out(lines.size());
+    QList<QRectF> fremd;
+    for (const QRectF& s : selected) {
+        const QRectF r = page.vertical ? gespiegelt(s) : s;
+        if (r.width() <= 0.0 || r.height() <= 0.0)
+            continue;
+        const QPointF m = r.center();
+        int ziel = -1;
+        for (int i = 0; i < lines.size(); ++i)
+            if (m.x() >= lines[i].left() && m.x() <= lines[i].right() && m.y() >= lines[i].top() && m.y() <= lines[i].bottom()
+                    && (ziel < 0 || lines[i].height() < lines[ziel].height()))
+                ziel = i;
+        if (ziel < 0) { fremd.append(r); continue; }
+        QRectF& b = out[ziel];
+        const qreal l = b.isNull() ? r.left()  : qMin(b.left(),  r.left());
+        const qreal w = b.isNull() ? r.right() : qMax(b.right(), r.right());
+        b = QRectF(l, lines[ziel].top(), w - l, lines[ziel].height());
+    }
+    out.removeIf([](const QRectF& r) { return r.isNull(); });
+    out += fremd;
+    if (page.vertical)
+        for (QRectF& r : out) r = gespiegelt(r);
+    return out;
+}
+
+const PdfTextController::BarLines& PdfTextController::pageBarLines(int page) const {
+    if (m_barPage != page) {
+        m_barLines = barLines(glyphRects(m_doc->getAllText(page)));
+        m_barPage = page;
+    }
+    return m_barLines;
+}
+
+QVariantList PdfTextController::normRects(const QList<QRectF>& in, double pageWidthPts, double pageHeightPts) {
+    QVariantList rects;
+    if (pageWidthPts <= 0.0 || pageHeightPts <= 0.0)
+        return rects;
+    rects.reserve(in.size());
+    for (const QRectF& r : in) {
         QVariantMap m;
         m.insert(QStringLiteral("x"), r.x()      / pageWidthPts);
         m.insert(QStringLiteral("y"), r.y()      / pageHeightPts);
@@ -258,9 +406,10 @@ QVariantList PdfTextController::normRects(const QPdfSelection& sel, double pageW
 QVariantList PdfTextController::applySelection(const QPdfSelection& sel, int page,
                                                double pageWidthPts,
                                                double pageHeightPts) {
-    Q_UNUSED(page)
     stopGatherAll();
-    QVariantList rects = normRects(sel, pageWidthPts, pageHeightPts);
+    const QList<QRectF> eng = glyphRects(sel);
+    const QVariantList rects = normRects(eng, pageWidthPts, pageHeightPts);
+    m_selBars = normRects(barsFor(pageBarLines(page), eng), pageWidthPts, pageHeightPts);
     const QString text = (sel.isValid() && pageWidthPts > 0.0 && pageHeightPts > 0.0) ? sel.text() : QString();
 
     if (text != m_selText) {

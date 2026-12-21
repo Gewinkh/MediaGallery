@@ -58,6 +58,13 @@ Workaround: the *Performance* power profile keeps the processor fast; with the a
 frame rate, slow scrolling there showed no late frames in the tested views on the laptop's
 144 Hz screen.
 
+**In software mode, PDFs can scroll with only half the frames on an external 144 Hz screen.**
+Why: with the *Balanced* power profile the system lowers the processor's speed when an app needs
+little of it. Scrolling a PDF now needs so little that each frame takes about twice as long as it
+could, and on the external screen the desktop then shows only every second refresh (about 72
+instead of up to 130 frames per second). The app does not keep the processor fast on purpose.
+Workaround: the *Performance* power profile, or OpenGL or Vulkan in *Settings ▸ General*.
+
 **Scrolling slowly with the mouse wheel takes more processor time than it used to.**
 Why: slow notches now flow into each other, so the app also draws during the pauses in
 which the view used to stand still. Measured in software mode on the laptop's 144 Hz
@@ -460,11 +467,14 @@ with, so after switching the overview on there it covers the right edge, after
 switching it off an empty strip stays, until the next file opens in that pane.
 Workaround: set the default in *Settings ▸ Editor*; files open with it.
 
-**Scrolling in the text editor is not smooth.**
-Why: Qt's text field rebuilds the drawing of every visible line on each scroll
-step, and the renderer then handles each coloured word on its own. A full-screen
-editor scrolls at about 23 frames per second with the software renderer and 37
-with OpenGL, whatever the file size.
+**Fast scrolling in the text editor is not perfectly even with OpenGL or Vulkan.**
+Why: Qt's text field redraws all visible lines at once whenever the view leaves
+the prepared text, about every quarter screen. That one frame takes 8 ms instead
+of 1 ms on a 1920-pixel screen, so with a fast wheel the steps vary by up to a
+factor of two although every frame arrives on time. In the power-saver profile
+such a frame takes about 20 ms and a fast wheel reaches 82-87 frames per second
+with OpenGL and 58 with Vulkan on a 144 Hz screen.
+Workaround: the software renderer scrolls more evenly.
 
 **Dragging the divider past large raw text can skip a frame now and then.**
 Why: with a large file open as raw text in each half, the software renderer
@@ -473,8 +483,18 @@ screen, close to a whole frame at 60 Hz. Up to 6 of 40 steps get no picture of
 their own; the very first movement of a drag also prepares the letter shapes
 once (about 20 ms). The picture always shows the newest wrap, and no pause
 follows the drag.
-Not tried yet: the Vulkan backend, the laptop panel at 125 % scale, a drag with
-the real mouse, Windows and macOS.
+On a 144 Hz laptop panel at 125 % two such files follow the divider at 55-64
+frames per second on every backend (27-30 with OpenGL and Vulkan in the
+power-saver profile).
+Not tried yet: Windows and macOS.
+
+**With a PDF beside the gallery, the divider can show fewer frames in software graphics mode.**
+Why: the divider and both halves are now drawn in the same frame, and page and
+tiles together sometimes need longer than one refresh of a 144 Hz screen. With a
+slow mouse on the *Balanced* power profile the rate went from about 130 to
+107-118 frames per second; faster movement, *Performance*, OpenGL and Vulkan are
+not affected.
+Workaround: choose OpenGL or Vulkan in *Settings ▸ General*.
 
 **Structural checking stops at 4 MB.**
 Why: the pass runs in the window's own thread, and checking a very large file on

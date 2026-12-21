@@ -69,6 +69,7 @@
         <file>qml/common/SyntaxHint.qml</file>
         <file>qml/common/ThemedMenu.qml</file>
         <file>qml/common/LazyRows.qml</file>
+        <file>qml/common/ScaledCursor.qml</file>
         <file>qml/common/ScrollMotion.qml</file>
         <file>qml/common/PopupPanel.qml</file>
         <file>qml/common/FileChooser.qml</file>

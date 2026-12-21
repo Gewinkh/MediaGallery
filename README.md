@@ -150,8 +150,13 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Scrolling while dragging**: Dragging a file or text selection at the screen edge now scrolls at the monitor's full refresh rate, with consistent speed across different screens.
-- **Improvement**: **Split window**: Both halves now become sharp together immediately after moving the divider. Dragging the divider also uses less CPU.
+- **Fix**: **PDF and image editor**: Text in notes and form fields now keeps its correct position, size and line breaks at every zoom level.
+- **Improvement**: **PDF viewer**: Text selection now uses even highlighting bars and is up to six times faster on text-heavy pages. Editing panels are created only when first used, making PDFs open faster.
+- **Improvement**: **PDF viewer**: In software graphics mode, scrolling uses about ⅓ to ¾ less CPU and achieves up to 40 % more frames on the laptop screen in power-saver mode. Zooming is smoother, with visible pages becoming sharp first. Memory usage during zooming is also reduced by about 60–270 MB.
+- **Improvement**: **Text editor scrolling**: OpenGL and Vulkan now use about half the CPU when scrolling through long files and show up to twice as many frames in power-saver mode.
+- **Fix**: **Text editor**: With OpenGL or Vulkan, the first and last visible lines are no longer cut off.
+- **Fix**: **Tables**: Resizing the window or split view with a CSV or DATEV table open no longer causes temporary freezes.
+- **Improvement**: **Tables**: CSV and DATEV tables now scroll with up to twice as many frames in software graphics mode.
 
 ---
 

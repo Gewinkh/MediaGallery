@@ -677,145 +677,156 @@ Item {
                                       Editor.gutterText.b, 0.22)
         }
 
-        // BEWUSST ohne `TextArea.flickable`: diese Anbindung installiert Qts "Cursor ins Bild rollen", und das feuert
-        // bei JEDER Layout-Neuberechnung - beim Zuklappen eines Blocks sprang die Ansicht an den Dateianfang (gemessen:
-        // Scrollstand 4000 -> 17). Als gewöhnliches Kind folgt sie dem Cursor nur, wenn er sich wirklich bewegt.
-        TextArea {
-            id: editor
-            objectName: "textEditorArea"
-            readOnly: root._readOnly || syntax.loading
-            selectByMouse: true
-            width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width)
-                              : Math.max(syntax.steppedLayout ? syntax.naturalWidth + leftPadding + rightPadding
-                                                              : implicitWidth, flick.width)
-            height: Math.max(root._feldHoehe, root._inhaltHoehe)
-            onCursorPositionChanged: root._cursorInsSichtfeld()
+        //  Qt baut die Textknoten auf GPU-Backends sonst bei jeder Zeile Rollweg alle neu; mit Vorrat seltener.
+        ViewportReserve {
+            flickable: flick
+            reserve: 0.25
+            lineHeight: editor.cursorRectangle.height
+            textTop: editor.topPadding
+            textBottom: editor.contentHeight
+            width: editor.width
+            height: editor.height
 
-            // Die drei Punkte SIND der Knopf, nicht nur eine Marke. Ein `TapHandler` nimmt den Zeiger nur passiv - das
-            // Textfeld behält Markieren und Cursor setzen. Gerechnet wird in den Koordinaten der Zusatzzeichnung.
-            TapHandler {
-                acceptedButtons: Qt.LeftButton
-                onTapped: function (punkt) {
-                    const p = decorations.mapFromItem(editor, punkt.position)
-                    const start = decorations.foldMarkerAt(p.x, p.y)
-                    if (start >= 0) foldBar.toggleFold(start)
+            // BEWUSST ohne `TextArea.flickable`: diese Anbindung installiert Qts "Cursor ins Bild rollen", und das feuert
+            // bei JEDER Layout-Neuberechnung - beim Zuklappen eines Blocks sprang die Ansicht an den Dateianfang (gemessen:
+            // Scrollstand 4000 -> 17). Als gewöhnliches Kind folgt sie dem Cursor nur, wenn er sich wirklich bewegt.
+            TextArea {
+                id: editor
+                objectName: "textEditorArea"
+                readOnly: root._readOnly || syntax.loading
+                selectByMouse: true
+                width: root._wrap ? (root._umbruchBreite > 0 ? root._umbruchBreite : flick.width)
+                                  : Math.max(syntax.steppedLayout ? syntax.naturalWidth + leftPadding + rightPadding
+                                                                  : implicitWidth, flick.width)
+                height: Math.max(root._feldHoehe, root._inhaltHoehe)
+                onCursorPositionChanged: root._cursorInsSichtfeld()
+
+                // Die drei Punkte SIND der Knopf, nicht nur eine Marke. Ein `TapHandler` nimmt den Zeiger nur passiv - das
+                // Textfeld behält Markieren und Cursor setzen. Gerechnet wird in den Koordinaten der Zusatzzeichnung.
+                TapHandler {
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: function (punkt) {
+                        const p = decorations.mapFromItem(editor, punkt.position)
+                        const start = decorations.foldMarkerAt(p.x, p.y)
+                        if (start >= 0) foldBar.toggleFold(start)
+                    }
                 }
-            }
 
-            // Zieht man aus dem Fenster heraus, bekommt das Textfeld keine Mausereignisse mehr und die Auswahl bliebe an
-            // der letzten sichtbaren Zeile stehen. Der `PointHandler` verfolgt den Zeiger, ohne ihn zu greifen.
-            PointHandler {
-                id: zieher
-                objectName: "textZieher"
-                acceptedButtons: Qt.LeftButton
-                target: null
-            }
-
-            // Zeichnet den Text im Software-Backend selbst; sonst bleibt es leer und Qt zeichnet.
-            CodeViewport {
-                id: codeSicht
-                objectName: "codeViewport"
-                anchors.fill: parent
-                textItem: editor
-                backgroundColor: Editor.background
-                //  Gesetzt statt gebunden: das Melden der Sicht legt aus, das Ruecken schiebt contentY noch im Setzen weiter,
-                //  und Qt verwarf diese zweite Auswertung als Schleife - die Sicht blieb um den Schub zurueck.
-                function _obenMelden() { viewTop = flick.contentY - editor.y }
-                Component.onCompleted: _obenMelden()
-                viewHeight: flick.height
-                viewLeft: flick.contentX - editor.x
-                viewWidth: flick.width
-                onBreiteFaellig: {
-                    if (App.layoutMoving && root._wrap && !syntax.steppedLayout
-                        && root._umbruchJeZeichen * editor.length > 8) return
-                    root._umbruchSetzen()
+                // Zieht man aus dem Fenster heraus, bekommt das Textfeld keine Mausereignisse mehr und die Auswahl bliebe an
+                // der letzten sichtbaren Zeile stehen. Der `PointHandler` verfolgt den Zeiger, ohne ihn zu greifen.
+                PointHandler {
+                    id: zieher
+                    objectName: "textZieher"
+                    acceptedButtons: Qt.LeftButton
+                    target: null
                 }
-            }
-            wrapMode: root._wrap ? TextEdit.Wrap : TextEdit.NoWrap
-            color: Editor.text
-            selectionColor: Editor.selection
-            font: App.fallbackFont("monospace", 13)
-            padding: 10
-            rightPadding: 10 + root._kartenRand
-            background: null
-            // Live-Transliteration über gezieltes `remove()`/`insert()` statt Neuzuweisung von `text` - so bleiben
-            // Undo-Stack und Tempo großer Dateien intakt. Pfeil-runter in der letzten Zeile springt ans Zeilenende.
-            Keys.onDownPressed: (e) => {
-                const yCur = editor.positionToRectangle(editor.cursorPosition).y
-                const yEnd = editor.positionToRectangle(editor.length).y
-                if (Math.abs(yCur - yEnd) < 0.5 && editor.cursorPosition < editor.length) {
-                    if (e.modifiers & Qt.ShiftModifier)
-                        editor.moveCursorSelection(editor.length)
-                    else
-                        editor.cursorPosition = editor.length
+
+                // Zeichnet den Text im Software-Backend selbst; sonst bleibt es leer und Qt zeichnet.
+                CodeViewport {
+                    id: codeSicht
+                    objectName: "codeViewport"
+                    anchors.fill: parent
+                    textItem: editor
+                    backgroundColor: Editor.background
+                    //  Gesetzt statt gebunden: das Melden der Sicht legt aus, das Ruecken schiebt contentY noch im Setzen weiter,
+                    //  und Qt verwarf diese zweite Auswertung als Schleife - die Sicht blieb um den Schub zurueck.
+                    function _obenMelden() { viewTop = flick.contentY - editor.y }
+                    Component.onCompleted: _obenMelden()
+                    viewHeight: flick.height
+                    viewLeft: flick.contentX - editor.x
+                    viewWidth: flick.width
+                    onBreiteFaellig: {
+                        if (App.layoutMoving && root._wrap && !syntax.steppedLayout
+                            && root._umbruchJeZeichen * editor.length > 8) return
+                        root._umbruchSetzen()
+                    }
+                }
+                wrapMode: root._wrap ? TextEdit.Wrap : TextEdit.NoWrap
+                color: Editor.text
+                selectionColor: Editor.selection
+                font: App.fallbackFont("monospace", 13)
+                padding: 10
+                rightPadding: 10 + root._kartenRand
+                background: null
+                // Live-Transliteration über gezieltes `remove()`/`insert()` statt Neuzuweisung von `text` - so bleiben
+                // Undo-Stack und Tempo großer Dateien intakt. Pfeil-runter in der letzten Zeile springt ans Zeilenende.
+                Keys.onDownPressed: (e) => {
+                    const yCur = editor.positionToRectangle(editor.cursorPosition).y
+                    const yEnd = editor.positionToRectangle(editor.length).y
+                    if (Math.abs(yCur - yEnd) < 0.5 && editor.cursorPosition < editor.length) {
+                        if (e.modifiers & Qt.ShiftModifier)
+                            editor.moveCursorSelection(editor.length)
+                        else
+                            editor.cursorPosition = editor.length
+                        e.accepted = true
+                    } else {
+                        e.accepted = false
+                    }
+                }
+                property bool _trGuard: false
+                function _applyTranslit() {
+                    if (editor._trGuard || root._loading || !Translit.enabled)
+                        return
+                    editor._trGuard = true
+                    const r = Translit.applyInDocument(editor.textDocument,
+                                                       editor.cursorPosition)
+                    if (r.changed)
+                        editor.cursorPosition = r.cursor
+                    editor._trGuard = false
+                }
+
+                // Strg+Z / Strg+Y: die Transliteration muss STILLHALTEN. Ein Undo stellt den lateinischen Stand her,
+                // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos.
+                function _guardedUndo() {
+                    editor._trGuard = true
+                    editor.undo()
+                    editor._trGuard = false
+                }
+                function _guardedRedo() {
+                    editor._trGuard = true
+                    editor.redo()
+                    editor._trGuard = false
+                }
+                onTextChanged: {
+                    if (!root._loading) root.dirty = true
+                    if (!root._loading && root._findOpen && root._findStatus !== "") findZaehlen.restart()
+                    editor._applyTranslit()
+                }
+                Keys.onPressed: function(e) {
+                    if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
+                        root._blaettern(e.key === Qt.Key_PageDown)
+                        e.accepted = true
+                        return
+                    }
+                    if (!(e.modifiers & Qt.ControlModifier))
+                        return
+                    if (e.key === Qt.Key_S) {
+                        root.save(); e.accepted = true; return
+                    }
+                    if (e.key === Qt.Key_Z) {
+                        if (e.modifiers & Qt.ShiftModifier) editor._guardedRedo()
+                        else                                editor._guardedUndo()
+                        e.accepted = true; return
+                    }
+                    if (e.key === Qt.Key_Y) {
+                        editor._guardedRedo(); e.accepted = true
+                        return
+                    }
+                    if (e.key === Qt.Key_F) {
+                        root._openFind(); e.accepted = true
+                    }
+                }
+
+                // Mit `Editor.tabSpaces` (Vorgabe AN, wie Kate) schreibt die Taste LEERZEICHEN statt eines Tabulators - Kate
+                // legt gar keinen in die Datei. Aufgefüllt wird bis zum NÄCHSTEN Halt, sonst stünden die Spalten versetzt.
+                Keys.onTabPressed: function(e) {
+                    if (root._readOnly) { e.accepted = true; return }
+                    if (!Editor.tabSpaces) { e.accepted = false; return }
+                    const spalte = syntax.columnAt(editor.cursorPosition)
+                    const rest = Editor.tabWidth - (spalte % Editor.tabWidth)
+                    editor.insert(editor.cursorPosition, " ".repeat(rest))
                     e.accepted = true
-                } else {
-                    e.accepted = false
                 }
-            }
-            property bool _trGuard: false
-            function _applyTranslit() {
-                if (editor._trGuard || root._loading || !Translit.enabled)
-                    return
-                editor._trGuard = true
-                const r = Translit.applyInDocument(editor.textDocument,
-                                                   editor.cursorPosition)
-                if (r.changed)
-                    editor.cursorPosition = r.cursor
-                editor._trGuard = false
-            }
-
-            // Strg+Z / Strg+Y: die Transliteration muss STILLHALTEN. Ein Undo stellt den lateinischen Stand her,
-            // `onTextChanged` feuert, und sie schriebe ihn sofort um - Strg+Z pendelte endlos.
-            function _guardedUndo() {
-                editor._trGuard = true
-                editor.undo()
-                editor._trGuard = false
-            }
-            function _guardedRedo() {
-                editor._trGuard = true
-                editor.redo()
-                editor._trGuard = false
-            }
-            onTextChanged: {
-                if (!root._loading) root.dirty = true
-                if (!root._loading && root._findOpen && root._findStatus !== "") findZaehlen.restart()
-                editor._applyTranslit()
-            }
-            Keys.onPressed: function(e) {
-                if (e.key === Qt.Key_PageDown || e.key === Qt.Key_PageUp) {
-                    root._blaettern(e.key === Qt.Key_PageDown)
-                    e.accepted = true
-                    return
-                }
-                if (!(e.modifiers & Qt.ControlModifier))
-                    return
-                if (e.key === Qt.Key_S) {
-                    root.save(); e.accepted = true; return
-                }
-                if (e.key === Qt.Key_Z) {
-                    if (e.modifiers & Qt.ShiftModifier) editor._guardedRedo()
-                    else                                editor._guardedUndo()
-                    e.accepted = true; return
-                }
-                if (e.key === Qt.Key_Y) {
-                    editor._guardedRedo(); e.accepted = true
-                    return
-                }
-                if (e.key === Qt.Key_F) {
-                    root._openFind(); e.accepted = true
-                }
-            }
-
-            // Mit `Editor.tabSpaces` (Vorgabe AN, wie Kate) schreibt die Taste LEERZEICHEN statt eines Tabulators - Kate
-            // legt gar keinen in die Datei. Aufgefüllt wird bis zum NÄCHSTEN Halt, sonst stünden die Spalten versetzt.
-            Keys.onTabPressed: function(e) {
-                if (root._readOnly) { e.accepted = true; return }
-                if (!Editor.tabSpaces) { e.accepted = false; return }
-                const spalte = syntax.columnAt(editor.cursorPosition)
-                const rest = Editor.tabWidth - (spalte % Editor.tabWidth)
-                editor.insert(editor.cursorPosition, " ".repeat(rest))
-                e.accepted = true
             }
         }
     }

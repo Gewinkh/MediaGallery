@@ -251,9 +251,10 @@ public:
 
     // QML kennt in Qt 6.4 kein `font.families`; deshalb kommt aus C++ ein QFont mit Substitutionsliste (führende
     // Familie für Latein, Naskh/CJK je Glyphe als Rückfall).
+    // `linear` ohne Hinting: Vorschuebe wachsen genau mit der Groesse, fuer einen festen Satz, der skaliert wird.
     Q_INVOKABLE QFont fallbackFont(const QString& family, qreal pixelSize,
                                    bool bold = false, bool italic = false,
-                                   bool underline = false) const;
+                                   bool underline = false, bool linear = false) const;
 
     int  tileWidth()        const;
     int  tileHeight()       const;

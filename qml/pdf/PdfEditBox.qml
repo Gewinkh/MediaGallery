@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import MediaGallery 1.0
+import "../common"
 
 // EINE Overlay-Annotation des PDF-Editors (sechs Arten, inkl. "Text ersetzen": deckende weisse Fläche +
 // Textbox als EIN Objekt). Geometrie in PDF-PUNKTEN, über `pageScale` umgerechnet - Zoom skaliert korrekt mit.
@@ -82,6 +83,9 @@ Item {
         value: box.pageScale
         restoreMode: Binding.RestoreNone
     }
+    //  Text liegt fest in 8 Einheiten je Punkt wie in `requiredHeightPt` und wird nur skaliert: eine auf ganze Pixel
+    //  gerundete Schrift sprang sonst je Zoomstufe gegen die Box, und jede Stufe setzte neu.
+    readonly property real _satz: 8
     x: xPt * pageScale
     y: yPt * pageScale
     width:  Math.max(2, wPt * _ls)
@@ -333,10 +337,15 @@ Item {
     TextEdit {
         id: edit
         visible: box.isTextual
-        anchors.fill: parent
-        padding: box.ctl.boxPaddingPt * box._ls   // gleiche Konstante wie Export
-        leftPadding: box.padLPt * box._ls
-        topPadding: box.padTPt * box._ls
+        width: box.wPt * box._satz
+        height: box.hPt * box._satz
+        scale: box._ls / box._satz
+        transformOrigin: Item.TopLeft
+        renderType: TextEdit.QtRendering   // Native verkleinert auf der GPU ausgefranst
+        cursorDelegate: ScaledCursor {}
+        padding: box.ctl.boxPaddingPt * box._satz   // gleiche Konstante wie Export
+        leftPadding: box.padLPt * box._satz
+        topPadding: box.padTPt * box._satz
         clip: false                        // Überlauf sichtbar - wie im Export
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.Wrap
@@ -358,8 +367,8 @@ Item {
             }
         }
         font: App.fallbackFont(box.fontFamily,
-                               Math.max(1, box.fontSizePt * box._ls),
-                               box.bold, box.italic, box.underline)
+                               Math.max(1, box.fontSizePt) * box._satz,
+                               box.bold, box.italic, box.underline, true)
         color: box.textColor
         horizontalAlignment: box.alignment === 1 ? TextEdit.AlignHCenter
                            : box.alignment === 2 ? TextEdit.AlignRight
@@ -418,14 +427,17 @@ Item {
     onBoxTextChanged: if (isTextual && !editing && edit.text !== boxText) edit.text = boxText
 
     Text {
-        anchors.fill: parent
-        anchors.margins: box.ctl.boxPaddingPt * box._ls
-        anchors.leftMargin: box.padLPt * box._ls
-        anchors.topMargin: box.padTPt * box._ls
+        x: box.padLPt * box._ls
+        y: box.padTPt * box._ls
+        width: Math.max(0, box.wPt - box.padLPt - box.ctl.boxPaddingPt) * box._satz
+        height: Math.max(0, box.hPt - box.padTPt - box.ctl.boxPaddingPt) * box._satz
+        scale: box._ls / box._satz
+        transformOrigin: Item.TopLeft
+        renderType: Text.QtRendering
         visible: box.isTextual && box.editMode && !box.editing && box.boxText.length === 0
         text: App.uiText(App.language, "PdfEditEmptyHint")
         color: "#9aa0a6"
-        font.pixelSize: Math.max(8, box.fontSizePt * box._ls * 0.85)
+        font.pixelSize: Math.max(1, Math.round(box.fontSizePt * box._satz * 0.85))
         font.italic: true
         elide: Text.ElideRight
         verticalAlignment: box.vAlign === 1 ? Text.AlignVCenter : Text.AlignTop

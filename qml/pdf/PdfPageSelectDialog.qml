@@ -137,7 +137,7 @@ Item {
     }
     function _maybePreview() {
         if (!_ctrlDown || _hoverPath === "" || _hoverPage < 0) return
-        var px = Math.round(Math.max(dlg.width, dlg.height) * 0.8 * Screen.devicePixelRatio)
+        var px = Math.round(Math.max(dlg.width, dlg.height) * 0.8 * App.windowRatio(root))
         PdfThumbs.requestLargePreview(_hoverPath, _hoverPage, px)
     }
 

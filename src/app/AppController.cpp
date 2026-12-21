@@ -2067,7 +2067,7 @@ bool AppController::importCustomTheme(const QUrl& fileUrl) {
 }
 
 QFont AppController::fallbackFont(const QString& family, qreal pixelSize,
-                                 bool bold, bool italic, bool underline) const {
+                                 bool bold, bool italic, bool underline, bool linear) const {
     QFont f;
     // Führende Familie (Latein/Wahl) + Naskh-/CJK-Rückfall je Glyphe. Nicht
     // installierte Familien überspringt Qt stillschweigend. Naskh VOR CJK, damit
@@ -2089,5 +2089,7 @@ QFont AppController::fallbackFont(const QString& family, qreal pixelSize,
     f.setBold(bold);
     f.setItalic(italic);
     f.setUnderline(underline);
+    if (linear)
+        f.setHintingPreference(QFont::PreferNoHinting);
     return f;
 }

@@ -85,7 +85,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
   - Only things that can be proven wrong **from the file alone** are reported - never a guess. Whether a function or an include exists is something the editor cannot tell you; that would need a compiler (see [LIMITATIONS.md](LIMITATIONS.md))
   - Plain text and Markdown are not checked, and HTML is not checked for structure - `<br>` and `<li>` are allowed to stay open there
 - **Overview column** on the right: the whole file in miniature, one row per line. Drag its frame like a scroll bar over the whole height (top = start, bottom = end, the frame stays under the pointer), or click beside it to bring that line to the middle of the view. The button switches it for its own pane only and opens instantly; the text keeps its strip free, so nothing hides under it, and gets the full width back when it closes (on a large file after one short re-wrap, the line at the top stays); *Settings ▸ Editor* sets the default for new panes
-- **Smooth scrolling on the software renderer**: the editor draws its visible text itself, about six times less drawing work per frame on a 20,000-line file than Qt's text view
+- **Smooth scrolling**: on the software renderer the editor draws its visible text itself, about six times less drawing work per frame on a 20,000-line file than Qt's text view; with OpenGL and Vulkan, Qt draws the text and the editor keeps a reserve of text above and below the view, so a 20,000-line file scrolls with about half the CPU and the lines at both edges are always complete
 - **Line wrap** on screen only (*Settings ▸ Editor*); a wrapped line keeps one line number; the text re-wraps while you resize, also on large files (the rest of the file follows in small steps in the background, and typing, undo or folding meanwhile touch only their own lines), keeping the line at the top; without wrap, Shift+wheel (down = left) and the cursor keys scroll sideways to the end of the longest line
 - **Tab width 2 to 8**; the Tab key inserts spaces by default
 - **Status bar**: line, column, language, encoding
@@ -232,8 +232,8 @@ of times · `{4}` exactly four times · `^` line start · `$` line end · `a|b` 
 ---
 
 ## PDF Viewer
-- Pages with a thumbnail sidebar that stays light on memory even for books with a thousand pages; smooth zoom (Ctrl + mouse wheel or touchpad, + / -) in even 15 % steps that stays fluid with many notes, fit page, fit width
-- **Select and copy text** like in a browser; `Ctrl+A` selects the text of every page
+- Pages with a thumbnail sidebar that stays light on memory even for books with a thousand pages; smooth zoom (Ctrl + mouse wheel or touchpad, + / -) in even 15 % steps that stays fluid with many notes, whose text keeps its place, size and line breaks at every zoom; afterwards the pages in view turn sharp first; fit page, fit width
+- **Select and copy text** like in a browser, marked as one even bar per line; `Ctrl+A` selects the text of every page
 - **Search** (`Ctrl+F`) with hits highlighted on the page
 - **Embedded audio and video** play in place; a panel lists the page's audio clips
 - **Links** stay as the document shows them and get a light tint and a hand cursor only when you point at them. Web links open in the browser, links inside the document jump to their page, and links to a file next to the PDF open that file

@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import MediaGallery 1.0
+import "../common"
 
 // EINE Overlay-Annotation des Bild-Editors (Text, Freihand, Pfeil, Rechteck, Ellipse). Das Modell führt die
 // Geometrie in BILD-PIXELN; dieses Item rechnet über `imgScale` um - WYSIWYG zum Export in nativer
@@ -270,8 +271,14 @@ Item {
     TextEdit {
         id: edit
         visible: box.isText
-        anchors.fill: parent
-        padding: box.ctl.boxPaddingPx * box.imgScale
+        //  Satz in Bildpixeln wie im Export, die Anzeige skaliert nur: sonst sprang die gerundete Schrift je Zoomstufe.
+        width: box.wPx
+        height: box.hPx
+        scale: box.imgScale
+        transformOrigin: Item.TopLeft
+        renderType: TextEdit.QtRendering   // Native verkleinert auf der GPU ausgefranst
+        cursorDelegate: ScaledCursor {}
+        padding: box.ctl.boxPaddingPx
         clip: false
         textFormat: TextEdit.PlainText
         wrapMode: TextEdit.Wrap
@@ -295,7 +302,7 @@ Item {
             }
         }
         font: App.fallbackFont(box.fontFamily,
-                               Math.max(1, box.fontSizePx * box.imgScale),
+                               Math.max(1, box.fontSizePx),
                                box.bold, box.italic, box.underline)
         color: box.textColor
         horizontalAlignment: box.alignment === 1 ? TextEdit.AlignHCenter
@@ -352,12 +359,17 @@ Item {
     onAnnTextChanged: if (isText && !editing && edit.text !== annText) edit.text = annText
 
     Text {
-        anchors.fill: parent
-        anchors.margins: box.ctl.boxPaddingPx * box.imgScale
+        x: box.ctl.boxPaddingPx * box.imgScale
+        y: x
+        width: Math.max(0, box.wPx - 2 * box.ctl.boxPaddingPx)
+        height: Math.max(0, box.hPx - 2 * box.ctl.boxPaddingPx)
+        scale: box.imgScale
+        transformOrigin: Item.TopLeft
+        renderType: Text.QtRendering
         visible: box.isText && box.editMode && !box.editing && box.annText.length === 0
         text: App.uiText(App.language, "ImageEditEmptyHint")
         color: "#9aa0a6"
-        font.pixelSize: Math.max(8, box.fontSizePx * box.imgScale * 0.85)
+        font.pixelSize: Math.max(1, Math.round(box.fontSizePx * 0.85))
         font.italic: true
         elide: Text.ElideRight
         verticalAlignment: box.vAlign === 1 ? Text.AlignVCenter : Text.AlignTop

@@ -66,6 +66,9 @@ Item {
                                    ? 10.0
                                    : Math.max(4, Math.min(ff.rhPt * 0.62, 12))
     readonly property real padPx: 2.0 * ff.pageScale
+    //  Fester Satz wie in PdfEditBox: die Anzeige skaliert ihn nur, der Umbruch bleibt bei jedem Zoom gleich.
+    readonly property real satz: 8
+    readonly property real satzW: Math.max(0, ff.rwPt - 4) * ff.satz
 
     // Fläche (Acrobat-artige Tönung; die Seite darunter ist immer weiß, die
     //    Farben sind deshalb bewusst FEST und nicht themenabhängig)
@@ -89,16 +92,21 @@ Item {
         id: textInput
         visible: ff.isText && ff.field.multiline !== true
         enabled: ff.editable
-        anchors.fill: parent
-        anchors.leftMargin: ff.padPx
-        anchors.rightMargin: ff.padPx
+        x: ff.padPx
+        width: ff.satzW
+        height: ff.rhPt * ff.satz
+        scale: ff.pageScale / ff.satz
+        transformOrigin: Item.TopLeft
+        renderType: TextInput.QtRendering
+        cursorDelegate: ScaledCursor {}
         clip: true
         color: "#111111"
         selectionColor: Qt.rgba(0.20, 0.45, 0.95, 0.45)
         selectedTextColor: "#111111"
         selectByMouse: true
         verticalAlignment: TextInput.AlignVCenter
-        font.pixelSize: Math.max(4, ff.fontPt * ff.pageScale)
+        font.pixelSize: Math.round(ff.fontPt * ff.satz)
+        font.hintingPreference: Font.PreferNoHinting
         maximumLength: ff.field.maxLen > 0 ? ff.field.maxLen : 32767
         echoMode: ff.field.password === true ? TextInput.Password : TextInput.Normal
         onTextEdited: if (ff.ctl) ff.ctl.setFormValue(ff.fieldName, text)
@@ -116,15 +124,22 @@ Item {
         id: textArea
         visible: ff.isText && ff.field.multiline === true
         enabled: ff.editable
-        anchors.fill: parent
-        anchors.margins: ff.padPx
+        x: ff.padPx
+        y: ff.padPx
+        width: ff.satzW
+        height: Math.max(0, ff.rhPt - 4) * ff.satz
+        scale: ff.pageScale / ff.satz
+        transformOrigin: Item.TopLeft
+        renderType: TextEdit.QtRendering
+        cursorDelegate: ScaledCursor {}
         clip: true
         color: "#111111"
         selectionColor: Qt.rgba(0.20, 0.45, 0.95, 0.45)
         selectedTextColor: "#111111"
         selectByMouse: true
         wrapMode: TextEdit.Wrap
-        font.pixelSize: Math.max(4, ff.fontPt * ff.pageScale)
+        font.pixelSize: Math.round(ff.fontPt * ff.satz)
+        font.hintingPreference: Font.PreferNoHinting
         onTextChanged: if (activeFocus && ff.ctl) ff.ctl.setFormValue(ff.fieldName, text)
         Component.onCompleted: text = ff.currentValue
         Connections {

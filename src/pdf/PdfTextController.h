@@ -56,10 +56,20 @@ public:
     // Strg+A: der Text ALLER Seiten wird stueckweise gesammelt und gilt erst danach als Auswahl - 800 Seiten
     // am Stueck hielten die Oberflaeche an. Bis dahin bleibt die bisherige Auswahl stehen.
     Q_INVOKABLE void selectAllDocument();
-    // Rechtecke des ganzen Seitentexts, ohne die Auswahl anzufassen (Markierung der uebrigen Seiten).
+    // Die letzte Auswahl als gleichmaessige Balken, nur zum Zeichnen: Schwaerzen und Ersetzen nehmen die engen Rechtecke,
+    // ein Balken reichte dort in die Nachbarzeile.
+    Q_INVOKABLE QVariantList selectionBars() const { return m_selBars; }
+    // Balken des ganzen Seitentexts, ohne die Auswahl anzufassen (Markierung der uebrigen Seiten).
     Q_INVOKABLE QVariantList pageTextRects(int page) const;
 
     Q_INVOKABLE void clearSelection();
+
+    // Zeilenstuecke (je Spalte eines) in voller Zeilenhoehe aus den engen Glyphenkaesten einer Seite.
+    // Bei senkrechtem Text (gedrehte Seite, Tategaki) liegen sie an der Diagonale gespiegelt, `barsFor` spiegelt zurueck.
+    struct BarLines { QList<QRectF> lines; bool vertical = false; };
+    static BarLines barLines(const QList<QRectF>& glyphs);
+    // Je getroffenem Zeilenstueck ein Rechteck vom ersten bis zum letzten markierten Kasten.
+    static QList<QRectF> barsFor(const BarLines& page, const QList<QRectF>& selected);
 
     // Zeilenfang: die erkannten Textzeilen einer Seite als normalisierte Rechtecke, aus `getAllText()` nach
     // vertikaler Mitte gruppiert. Leer, wenn das Dokument noch nicht geladen ist - der Editor platziert dann frei.
@@ -97,7 +107,9 @@ signals:
 private:
     QVariantList applySelection(const QPdfSelection& sel, int page,
                                 double pageWidthPts, double pageHeightPts);
-    static QVariantList normRects(const QPdfSelection& sel, double pageWidthPts, double pageHeightPts);
+    static QVariantList normRects(const QList<QRectF>& rects, double pageWidthPts, double pageHeightPts);
+    // Beim Ziehen fragt jede Mausbewegung dieselbe Seite: die Zeilenstuecke der letzten bleiben liegen.
+    const BarLines& pageBarLines(int page) const;
     void stepGatherAll();
     void stopGatherAll();
 
@@ -116,6 +128,9 @@ private:
     QThreadPool   m_pool;
 
     QString       m_selText;         // zuletzt markierter Text
+    QVariantList  m_selBars;
+    mutable BarLines m_barLines;
+    mutable int   m_barPage = -1;
     QTimer        m_allTimer;
     QString       m_allBuf;
     int           m_allPage = -1;

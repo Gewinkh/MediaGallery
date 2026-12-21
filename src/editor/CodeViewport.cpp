@@ -850,4 +850,73 @@ QSGNode* CodeViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     return w;
 }
 
+//  Raender eine knappe halbe Einheit neben ganzen Pixeln: Zeilengrenzen liegen meist auf ganzen, Qt prueft streng.
+constexpr qreal kVersatz = 0.4375;
+
+ViewportReserve::ViewportReserve(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemIsViewport);
+}
+
+void ViewportReserve::setFlickable(QQuickItem* f) {
+    if (m_flick == f) return;
+    m_flick = f;
+    m_oben = m_unten = 0;
+    emit settingsChanged();
+}
+
+void ViewportReserve::setReserve(qreal v) {
+    if (m_vorrat == v) return;
+    m_vorrat = v;
+    emit settingsChanged();
+}
+
+void ViewportReserve::setLineHeight(qreal v) {
+    if (m_zeile == v) return;
+    m_zeile = v;
+    emit settingsChanged();
+}
+
+void ViewportReserve::setTextTop(qreal v) {
+    if (m_textOben == v) return;
+    m_textOben = v;
+    emit settingsChanged();
+}
+
+void ViewportReserve::setTextBottom(qreal v) {
+    if (m_textUnten == v) return;
+    m_textUnten = v;
+    emit settingsChanged();
+}
+
+QRectF ViewportReserve::clipRect() const {
+    if (!m_flick) return QQuickItem::clipRect();
+    const QRectF sicht = mapRectFromItem(m_flick, m_flick->clipRect());
+    if (m_vorrat <= 0 || sicht.height() <= 0) return sicht;
+    //  Ein Schritt je Bild ueber den Vorrat hinaus baut ohnehin jedes Bild neu: dann reicht eine Zeile Rand.
+    if (sicht.top() != m_sichtOben) {
+        m_schritt = std::abs(sicht.top() - m_sichtOben);
+        m_sichtOben = sicht.top();
+    }
+    //  Am Textanfang und -ende bleibt der Rand die Sicht selbst, wie ohne Vorrat.
+    const qreal oben = m_textOben + kVersatz;
+    const qreal unten = m_textUnten - kVersatz;
+    //  Eine Zeile ueber die Sicht hinaus gehoert dazu, am Textrand endet sie dort.
+    const qreal brauchtOben = std::min(sicht.top(), std::max(oben, sicht.top() - m_zeile));
+    const qreal brauchtUnten = std::max(sicht.bottom(), std::min(unten, sicht.bottom() + m_zeile));
+    const bool haelt = m_oben <= brauchtOben && brauchtUnten <= m_unten
+                       && m_oben >= std::min(oben, sicht.top()) && m_unten <= std::max(unten, sicht.bottom());
+    if (!haelt) {
+        //  Wenig Vorrat hinter der Sicht: ein kurzes Zurueckrollen baut nicht gleich neu.
+        const qreal ganz = m_vorrat * sicht.height();
+        const qreal vor = m_zeile + (m_schritt > ganz ? 0 : ganz);
+        const qreal zurueck = m_zeile + (m_schritt > ganz ? 0 : ganz / 4);
+        const bool runter = brauchtUnten > m_unten || m_unten <= m_oben;
+        const qreal a = std::floor(sicht.top() - (runter ? zurueck : vor) - kVersatz) + kVersatz;
+        const qreal b = std::ceil(sicht.bottom() + (runter ? vor : zurueck) + kVersatz) - kVersatz;
+        m_oben = std::min(sicht.top(), std::max(oben, a));
+        m_unten = std::max(sicht.bottom(), std::min(unten, b));
+    }
+    return QRectF(sicht.left(), m_oben, sicht.width(), m_unten - m_oben);
+}
+
 }  // namespace mg::editor

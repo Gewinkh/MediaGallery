@@ -17,14 +17,15 @@ Item {
     property var    annotations: []
     //  Je Seite eine eigene Liste: ein Repeater ueber ALLE Annotationen baute in jeder Seitenkachel jede auf.
     property var    _annByPage: ({})
-    onAnnotationsChanged: {
+    onAnnotationsChanged: _annByPage = _jeSeite(annotations)
+    function _jeSeite(liste) {
         var m = {}
-        for (var i = 0; i < annotations.length; ++i) {
-            var a = annotations[i]
+        for (var i = 0; i < liste.length; ++i) {
+            var a = liste[i]
             if (!m[a.page]) m[a.page] = []
             m[a.page].push(a)
         }
-        _annByPage = m
+        return m
     }
     //  Ein Link auf eine Datei; der Viewer blaettert hin, wenn sie in der Galerie liegt, sonst oeffnet sie das System.
     signal openFileRequested(string path)
@@ -49,6 +50,27 @@ Item {
     readonly property bool _groesseLaeuft: App.layoutMoving || root._zoomLaeuft
     //  Nicht `zoomRuhe.running`: restart() meldet es zweimal, jede Rastung rechnete dann doch jede Seite neu.
     property bool   _zoomLaeuft: false
+    //  0 in Bewegung, 1 zur Ruhe: erst die sichtbaren Seiten, 2 alle. Qt rechnet in einem Faden; der Puffer kam sonst davor dran.
+    property int    _schaerfStufe: 2
+    //  Vom Fenster: `Screen.devicePixelRatio` meldet unter Wayland bei 1,25 glatt 2, jede Seite rechnete dann 2,5-mal so viele Pixel.
+    readonly property real _dpr: root.Window.window && root.Window.window.devicePixelRatio > 0
+                                 ? root.Window.window.devicePixelRatio : Math.max(1, Screen.devicePixelRatio)
+    on_DprChanged: Qt.callLater(root._szeneMerken)
+    //  Lage der Seitenflaeche im Fenster: jede Seite rastet darauf ihr Bild 1:1 auf Geraetepixel, sonst verwischte ein halbes Pixel die Schrift.
+    property point  _szene: Qt.point(0, 0)
+    function _szeneMerken() { root._szene = pages.mapToItem(null, 0, 0) }
+    function _gerastet(v) { return Math.round(Math.round(v * root._dpr) / root._dpr * 1024) / 1024 }
+    on_GroesseLaeuftChanged: {
+        _schaerfStufe = _groesseLaeuft ? 0 : 1
+        if (!_groesseLaeuft) Qt.callLater(root._pufferSchaerfen)
+    }
+    function _pufferSchaerfen() {
+        if (root._schaerfStufe !== 1) return
+        const k = pages.contentItem.children
+        for (let i = 0; i < k.length; ++i)
+            if (k[i].rechnetSichtbar === true) return
+        root._schaerfStufe = 2
+    }
 
     property real   topInset: 0
     property real   bottomInset: 0
@@ -60,9 +82,11 @@ Item {
     property real   wheelPageFraction: 0.5   // Anteil der Viewporthöhe je Rad-Raststufe
 
     // Highlights leben im Root, nicht im wiederverwendeten Delegate; nur die Seite mit
-    // selPage zeichnet selRects, damit Recycling nichts verliert.
+    // selPage zeichnet selBars, damit Recycling nichts verliert.
     property int    selPage: -1              // Seite mit aktiver Auswahl (-1 = keine)
-    property var    selRects: []             // normalisierte Highlight-Rechtecke {x,y,w,h}
+    property var    selRects: []             // enge Rechtecke {x,y,w,h}, normalisiert: Schwaerzen, Ersetzen, Markieren
+    property var    selBars: []              // dieselbe Auswahl als gleichmaessige Balken, nur gezeichnet
+    onSelRectsChanged: selBars = selRects.length > 0 ? pdfTextCtl.selectionBars() : []
     property bool   _selecting: false        // gerade am Ziehen?
     property var    _lastSel: null           // letzte Drag-Brüche (für Re-Query bei Ready)
     property bool   _pendingSelectAll: false // Strg+A vor Abschluss des Lazy-Loads -> nachziehen
@@ -72,6 +96,7 @@ Item {
     // audioClips = alle Clips des Dokuments; die Leiste zeigt nur die der aktuellen Seite.
     property bool   audioPanelVisible: false
     property var    audioClips: []
+    readonly property var _clipsJeSeite: _jeSeite(audioClips)
     property bool   documentHasAudio: false
     property var    _audioMeta: ({})         // id -> { url, durMs } (extrahiert/gecached)
     property var    _audioPos:  ({})         // id -> zuletzt gehoerte Position (ms, Resume)
@@ -1669,8 +1694,8 @@ Item {
             }
             onCountChanged: root.updateCurrentPage()
             // Aendert sich beim Fenster-Resize und beim Aufteilen der Split-Ansicht.
-            onWidthChanged:  root._preservePageAcrossResize()
-            onHeightChanged: root._preservePageAcrossResize()
+            onWidthChanged:  { root._preservePageAcrossResize(); Qt.callLater(root._szeneMerken) }
+            onHeightChanged: { root._preservePageAcrossResize(); Qt.callLater(root._szeneMerken) }
 
             ScrollBar.vertical: ScrollBar {
                 id: vbar
@@ -1700,6 +1725,10 @@ Item {
 
                 readonly property size pts: root._pt(index)
                 readonly property Item pageArea: pageBg
+                readonly property bool schaerfen: root._schaerfStufe === 2 || (root._schaerfStufe === 1 && _imBild())
+                readonly property bool rechnetSichtbar: root._schaerfStufe === 1 && pageImg.status === Image.Loading && _imBild()
+                onRechnetSichtbarChanged: if (!rechnetSichtbar) Qt.callLater(root._pufferSchaerfen)
+                function _imBild() { return y < pages.contentY + pages.height && y + height > pages.contentY }
                 // Ganze Seite passt neben die Leiste; deren Umschalten rendert nur neu, wo die Breite statt der Hoehe begrenzt.
                 readonly property real wFit: pts.width  > 0 ? (pages.width  - 24) / pts.width  : 1.0
                 readonly property real hFit: pts.height > 0 ? (pages.height - 24) / pts.height : 1.0
@@ -1707,8 +1736,7 @@ Item {
                     ? Math.min(pts.width > 0 ? (pages.width - root._thumbInset - 24) / pts.width : 1.0, hFit) : wFit
                 //  Auf Geraetepixel eingerastet: eine Bruchteilbreite liess je nach Zoom eine weisse Spalte am rechten Rand
                 //  stehen (gemessen: x 862 bei 117 %, x 914 bei 140 %).
-                readonly property real _dpr: Screen.devicePixelRatio > 0
-                                             ? Screen.devicePixelRatio : 1
+                readonly property real _dpr: root._dpr
                 readonly property real pageW:
                     Math.round(pts.width  * fitScale * root.zoom * _dpr) / _dpr
                 readonly property real pageH:
@@ -1720,13 +1748,20 @@ Item {
                 readonly property bool wartet: index === root.currentPage && !pageImg.gerechnet
                                                && grobeSeite.status !== Image.Ready
                 onWartetChanged: root._seiteWartet(index, wartet)
-                Component.onDestruction: if (wartet) root._seiteWartet(index, false)
+                Component.onDestruction: {
+                    if (wartet) root._seiteWartet(index, false)
+                    if (rechnetSichtbar) Qt.callLater(root._pufferSchaerfen)
+                }
 
                 Rectangle {
                     id: pageBg
                     // Mittig; reichte sie unter die Leiste, nur so weit nach rechts wie noetig. Ueberlauf mittig, um panX verschiebbar.
-                    x: Math.round(Math.max((pages.width - width) / 2,
-                                           Math.min(root._thumbInset + 12, pages.width - 12 - width)) + root.panX)
+                    readonly property real _links: root._szene.x + root.panX
+                                                   + Math.max((pages.width - width) / 2,
+                                                              Math.min(root._thumbInset + 12, pages.width - 12 - width))
+                    readonly property real _oben: root._szene.y + pageCell.y - pages.contentY
+                    x: root._gerastet(_links) - root._szene.x
+                    y: Math.round((root._gerastet(_oben) - _oben) * 1024) / 1024
                     width: pageCell.pageW; height: pageCell.pageH
                     //  Der Ton nur bis zum ersten Bild: PDFium rechnet mit durchsichtigem Grund, beim Neurechnen nach
                     //  einem Zoom schien er sonst durch das gehaltene Bild (rosa Seite beim Strg+Rad).
@@ -1811,17 +1846,20 @@ Item {
                         //  `Stretch` statt `PreserveAspectFit`: `sourceSize` wird gerundet, der Letterbox-Rand liess sonst je nach Zoom
                         //  einen weissen Saum durchscheinen. Die Verzerrung bleibt unter einem Pixel.
                         fillMode: Image.Stretch
-                        //  Eine noch nie gerechnete Seite bekommt ihre Groesse sofort, sonst rechnete sie in Punktgroesse vor.
+                        //  Beim Anlegen einmal sofort, sonst rechnete die Seite in Punktgroesse vor; danach wartet sie wie jede auf die
+                        //  Ruhe. Ein neues Mass je Zoomschritt verwarf ihre laufende Rechnung, und sie wurde nie fertig.
+                        property bool angelegt: false
+                        Component.onCompleted: angelegt = true
                         Binding on sourceSize {
-                            when: !root._groesseLaeuft || !pageImg.gerechnet
-                            value: Qt.size(Math.round(pageCell.pageW * Screen.devicePixelRatio),
-                                           Math.round(pageCell.pageH * Screen.devicePixelRatio))
+                            when: pageCell.schaerfen || !pageImg.angelegt
+                            value: Qt.size(Math.round(pageCell.pageW * pageCell._dpr),
+                                           Math.round(pageCell.pageH * pageCell._dpr))
                             restoreMode: Binding.RestoreNone
                         }
 
                         // Auf der Seite mit aktiver Auswahl, nach Strg+A auf jeder; Rechtecke normalisiert.
                         Repeater {
-                            model: pageCell.index === root.selPage ? root.selRects
+                            model: pageCell.index === root.selPage ? root.selBars
                                  : (root.selAllPages && pdfTextCtl.ready ? pdfTextCtl.pageTextRects(pageCell.index) : [])
                             delegate: Rectangle {
                                 required property var modelData
@@ -1928,12 +1966,11 @@ Item {
 
                         // Klick spielt den Clip und oeffnet die Audioleiste; der aktive Clip pulsiert.
                         Repeater {
-                            model: root.audioClips
+                            model: root._clipsJeSeite[pageCell.index] || []
                             delegate: Rectangle {
                                 id: aspot
                                 required property var modelData
                                 readonly property bool isActive: root.activeClipId === aspot.modelData.id
-                                visible: aspot.modelData.page === pageCell.index
                                 x: aspot.modelData.x * pageImg.width
                                 y: aspot.modelData.y * pageImg.height
                                 width:  Math.max(18, aspot.modelData.w * pageImg.width)
@@ -2523,7 +2560,7 @@ Item {
                     // Cache-Buster: hochzaehlen, sobald die Vorschau im RAM-Store liegt.
                     property int rev: 0
                     readonly property size pts: root._pt(index)
-                    readonly property real _dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+                    readonly property real _dpr: root._dpr
                     // Auf ganze Geraetepixel gerastet, sonst bleibt zwischen Bild und Rahmen ein heller Strich des weissen Grundes.
                     readonly property real thumbW: Math.round((thumbs.width - 8) * _dpr) / _dpr
                     readonly property real thumbH: Math.round(
@@ -2662,20 +2699,23 @@ Item {
 
         // Audio-Panel rechts, nur mit den Audios der aktuellen Seite; der Mini-Player laeuft weiter.
         // Teilt sich die Stelle mit dem Editor-Panel - PdfEdit.panelOnTop entscheidet, welches sichtbar ist.
-        PdfEditPanel {
+        //  Beide entstehen erst mit dem ersten Zeigen und bleiben dann: beim Lesen kosteten sie nur Speicher.
+        component PanelLader: Loader {
+            z: 4
+            active: false
+            onVisibleChanged: if (visible) active = true
+        }
+        PanelLader {
             anchors { right: parent.right; rightMargin: 14; top: parent.top; bottom: parent.bottom }
             width: 320
             visible: root.editPanelVisible && root.editCtl.editMode && !PdfEdit.panelOnTop
-            z: 4
-            surface: root
+            sourceComponent: PdfEditPanel { surface: root }
         }
-        PdfEditPanel {
+        PanelLader {
             anchors { left: parent.left; right: parent.right; top: parent.top }
             height: 62
-            horizontal: true
             visible: root.editPanelVisible && root.editCtl.editMode && PdfEdit.panelOnTop
-            z: 4
-            surface: root
+            sourceComponent: PdfEditPanel { surface: root; horizontal: true }
         }
 
         Rectangle {

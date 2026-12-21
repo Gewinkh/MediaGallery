@@ -102,4 +102,48 @@ private:
     void dokumentGeaendert();
 };
 
+// Sichtfenster fuer Qts TextEdit auf GPU-Backends: Qt baut nur die Knoten der Bloecke im Sichtfenster und baut ALLE neu,
+// sobald die Sicht darueber hinausrollt, also je Zeile. Mit Vorrat in Rollrichtung erst nach `reserve` Sichthoehen.
+class ViewportReserve : public QQuickItem {
+    Q_OBJECT
+    Q_PROPERTY(QQuickItem* flickable READ flickable WRITE setFlickable NOTIFY settingsChanged)
+    Q_PROPERTY(qreal reserve READ reserve WRITE setReserve NOTIFY settingsChanged)
+    //  Zeilenhoehe: so viel bleibt immer ueber den Rand hinaus, sonst schneidet Qt die angeschnittenen Randzeilen ab.
+    Q_PROPERTY(qreal lineHeight READ lineHeight WRITE setLineHeight NOTIFY settingsChanged)
+    //  Erster und letzter Textpixel im eigenen Koordinatensystem: Qt prueft streng, ein Rand auf dem Textende baute
+    //  in jedem Bild neu.
+    Q_PROPERTY(qreal textTop READ textTop WRITE setTextTop NOTIFY settingsChanged)
+    Q_PROPERTY(qreal textBottom READ textBottom WRITE setTextBottom NOTIFY settingsChanged)
+
+public:
+    explicit ViewportReserve(QQuickItem* parent = nullptr);
+
+    QQuickItem* flickable() const { return m_flick; }
+    void setFlickable(QQuickItem* f);
+    qreal reserve() const { return m_vorrat; }
+    void setReserve(qreal v);
+    qreal lineHeight() const { return m_zeile; }
+    void setLineHeight(qreal v);
+    qreal textTop() const { return m_textOben; }
+    void setTextTop(qreal v);
+    qreal textBottom() const { return m_textUnten; }
+    void setTextBottom(qreal v);
+
+    QRectF clipRect() const override;
+
+signals:
+    void settingsChanged();
+
+private:
+    QPointer<QQuickItem> m_flick;
+    qreal m_vorrat = 0;
+    qreal m_zeile = 0;
+    qreal m_textOben = 0;
+    qreal m_textUnten = 0;
+    mutable qreal m_oben = 0;
+    mutable qreal m_unten = 0;
+    mutable qreal m_sichtOben = 0;   // Sicht beim letzten Abruf und der letzte Rollschritt
+    mutable qreal m_schritt = 0;
+};
+
 }  // namespace mg::editor

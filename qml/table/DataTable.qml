@@ -354,6 +354,12 @@ Item {
     //  Listenende steht; `index` trifft keine Spalte.
     readonly property var _keineSpalte: ({ index: -2, title: "", chars: 0 })
 
+    //  Eine Zelle, die gerade abgebaut wird, traegt `index` -1 oder steht noch hinter dem Ende der kuerzeren Liste.
+    function _kante(i) {
+        const k = root._geometrie.kanten
+        return i >= 0 && i < k.length ? k[i] : 0
+    }
+
     //  Welche Stelle liegt an der Inhalts-X? Binaer, weil die Kanten steigen.
     function _stelleBeiX(x) {
         const n = root._spalten.length
@@ -379,6 +385,18 @@ Item {
         const anz = Math.max(0, bis - root._vonSpalte)
         return root._ziehSpalte >= 0 ? Math.max(anz, Math.min(n, root._ziehAnz)) : anz
     }
+    //  Ein Repeater auf der Zahl baute bei jeder Spalte, die ins Bild kommt oder geht, ALLE Zellen aller Zeilen neu
+    //  (Fensterrand, Teiler, seitlich rollen); das ListModel nimmt nur die Differenz weg oder fuegt sie an.
+    ListModel { id: spaltenPlaetze }
+    function _plaetzeAbgleichen() {
+        const n = root._spaltenAnz
+        if (spaltenPlaetze.count > n) spaltenPlaetze.remove(n, spaltenPlaetze.count - n)
+        const neu = []
+        for (let i = spaltenPlaetze.count; i < n; ++i) neu.push({})
+        if (neu.length > 0) spaltenPlaetze.append(neu)
+    }
+    on_SpaltenAnzChanged: root._plaetzeAbgleichen()
+    Component.onCompleted: root._plaetzeAbgleichen()
     readonly property bool _hatFormeln:
         root.provider !== null && root.provider.formulaCount !== undefined
         && root.provider.formulaCount > 0
@@ -413,13 +431,13 @@ Item {
             x: -root.xOffset
             height: parent.height
             Repeater {
-                model: root._spaltenAnz
+                model: spaltenPlaetze
                 delegate: Item {
                     id: nrZelle
                     required property int index
                     readonly property var modelData:
                         root._spalten[root._vonSpalte + index] || root._keineSpalte
-                    x: root._geometrie.kanten[root._vonSpalte + index]
+                    x: root._kante(root._vonSpalte + index)
                     width: root._breite(modelData)
                     height: nummernLeiste.height
                     Text {
@@ -487,13 +505,13 @@ Item {
             x: -root.xOffset
             height: parent.height
             Repeater {
-                model: root._spaltenAnz
+                model: spaltenPlaetze
                 delegate: Item {
                     id: kopfZelle
                     required property int index
                     readonly property var modelData:
                         root._spalten[root._vonSpalte + index] || root._keineSpalte
-                    x: root._geometrie.kanten[root._vonSpalte + index]
+                    x: root._kante(root._vonSpalte + index)
                     width: root._breite(modelData)
                     height: spaltenKopf.height
                     readonly property bool sortiert:
@@ -728,11 +746,11 @@ Item {
 
         //  Senkrechte Gitterlinien EINMAL ueber die sichtbaren Spalten, nicht je Zelle; sie enden an der letzten Zeile.
         Repeater {
-            model: root.gridLines ? root._spaltenAnz : 0
+            model: root.gridLines ? spaltenPlaetze : 0
             delegate: Rectangle {
                 required property int index
                 z: 1
-                x: root._geometrie.kanten[root._vonSpalte + index + 1] - 1
+                x: root._kante(root._vonSpalte + index + 1) - 1
                 width: 1
                 height: Math.max(0, Math.min(liste.height, liste.contentHeight - liste.contentY))
                 color: root._gitterFarbe
@@ -860,12 +878,12 @@ Item {
                 Item {
                     anchors.fill: parent
                     Repeater {
-                        model: root._spaltenAnz
+                        model: spaltenPlaetze
                         delegate: Item {
                             required property int index
                             readonly property var modelData:
                                 root._spalten[root._vonSpalte + index] || root._keineSpalte
-                            x: root._geometrie.kanten[root._vonSpalte + index]
+                            x: root._kante(root._vonSpalte + index)
                             width: root._breite(modelData)
                             height: zeile.height
 
@@ -1454,6 +1472,7 @@ Item {
         id: rad
         flickable: liste
         crossFlickable: flick
+        backdrop: Editor.background
         parent: root
         anchors.fill: flick
         z: 4

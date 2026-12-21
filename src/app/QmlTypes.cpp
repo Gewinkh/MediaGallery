@@ -67,6 +67,7 @@ void registerQmlTypes() {
     qmlRegisterType<mg::editor::MarkdownViewport>("MediaGallery", 1, 0, "MarkdownViewport");
     qmlRegisterType<mg::editor::MarkdownToc>("MediaGallery", 1, 0, "MarkdownToc");
     qmlRegisterType<mg::editor::CodeViewport>("MediaGallery", 1, 0, "CodeViewport");
+    qmlRegisterType<mg::editor::ViewportReserve>("MediaGallery", 1, 0, "ViewportReserve");
     qmlRegisterType<mg::html::HtmlView>("MediaGallery", 1, 0, "HtmlView");
     //  Je Kachel eine Instanz: zwei Haelften zeigen verschiedene Dateien.
     qmlRegisterType<mg::datev::DatevController>("MediaGallery", 1, 0, "DatevController");
