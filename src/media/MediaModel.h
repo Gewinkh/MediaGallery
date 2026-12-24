@@ -24,6 +24,7 @@ class ThumbnailLoader;
 class QFileSystemWatcher;
 class QDirIterator;
 class QThreadPool;
+namespace mg::filegroup { class Transfer; }
 
 // Listenmodell der Galerie, hält nur MediaItem-Daten und keine Pixmaps. Befüllung inkrementell: erste Charge
 // synchron, der Rest gechunkt über einen 0-ms-Timer, damit die ersten Kacheln auch bei 50k Dateien stehen.
@@ -132,6 +133,8 @@ public:
     // Zuklappen vergisst die Enkel nicht.
     Q_INVOKABLE bool expandFolder(const QString& folderPath);
     Q_INVOKABLE bool collapseFolder(const QString& folderPath);
+    // Eine andere Haelfte hat die Ablage eines hier aufgeklappten Ordners geschrieben.
+    void rereadFolderMeta(const QString& folderPath);
     Q_INVOKABLE bool toggleFolder(const QString& folderPath);
     Q_INVOKABLE bool isFolderExpanded(const QString& folderPath) const {
         return m_expanded.contains(folderPath);
@@ -252,11 +255,14 @@ public:
 
     // Gelöscht wird in den Papierkorb - das macht den Rückweg möglich; der Stapel lebt nur für die Sitzung.
     // `collision`: 0 fragen, 1 ersetzen, 2 umbenennen. Beim Verschieben wandern Tags, Kategorie und Datum mit.
+    // Notizen und Sicherungskopie gehen mit; eine verwaiste am Ziel belegt den Namen, Ersetzen entfernt auch sie.
     // Rückgabe 0 fertig, 1 Name belegt, 2 gescheitert, 3 Kopie läuft: das Ergebnis kommt als `transferFinished`.
     Q_INVOKABLE int     transferToFolder(const QString& filePath, const QString& destFolder,
                                          bool move, int collision = 0);
     Q_INVOKABLE QString transferTargetName(const QString& filePath,
                                            const QString& destFolder) const;
+    // Was von einem Zug einzeln zu übertragen ist: ohne Begleitdateien, deren Datei selbst dabei ist.
+    Q_INVOKABLE QStringList transferUnits(const QStringList& paths) const;
     // Dateien von aussen in `folder` kopieren, ohne den GUI-Faden; `done(kopiert, übersprungen)` läuft dort.
     void importFiles(const QStringList& sources, const QString& folder,
                      std::function<void(int, int)> done);
@@ -285,6 +291,9 @@ signals:
     void folderRestored(const QString& path);
     void folderContentsChanged();   // externe Änderung (für Statusmeldung)
     void thumbnailsInvalidated();   // Zielgröße gewechselt -> Delegates fordern neu an
+    //  Tag-Ablage eines Ordners geschrieben, der hier nicht die Wurzel ist. Eine andere Haelfte mit diesem Ordner
+    //  schriebe sonst ihren alten Stand zurueck: die Datei stuende wieder drin, oder ihre Tags waeren weg.
+    void folderMetaWritten(const QString& folderPath);
     void fileHistoryChanged();      // Undo-/Redo-Stapel der Datei-Vorgänge
     void transferFinished(const QString& filePath, const QString& target, bool move, int result);
     void undoFinished(const QString& filePath, bool ok);
@@ -316,6 +325,9 @@ private:
         QStringList tags;
         QStringList categoryIds;          // DIREKTE Mitgliedschaften (IDs, eigener Ordner)
         QStringList categoryNames;        // dieselben als NAMEN (für einen fremden Ordner)
+        QHash<QString, QColor> tagColors; // zu `tags`; der Ordner kennt sie beim Rueckweg womoeglich nicht mehr
+        // Was der Vorgang in der Ablage des Ziels erst angelegt hat; der Rueckweg nimmt genau das wieder weg.
+        QStringList newTags, newCategories;
         // Kein Datum: es haengt an der Datei und wandert mit ihr.
     };
     static constexpr int kMaxFileOps = 50;
@@ -324,12 +336,11 @@ private:
     int  restoreFile(const FileOp& op);                   // Papierkorb -> Ordner; 0 fertig, 2 gescheitert, 3 läuft
     bool restoreFolder(const FileOp& op, bool reloadNow = true);  // Papierkorb -> Ordner (Verzeichnis)
     void collectMeta(const QString& fileName, FileOp* op) const;
-    void dropMeta(const QString& fileName);
-    void restoreMeta(const QString& fileName, const FileOp& op);
+    void dropMeta(const QString& fileName, const FileOp* undone);
+    void restoreMeta(const QString& fileName, FileOp& op);
     // Eigene, kurzlebige JsonStorage-Instanz - die laufende gehoert dem offenen Ordner.
-    static void writeMetaToFolder(const QString& folder, const QString& fileName,
-                                  const FileOp& op, const QHash<QString, QColor>& tagColors);
-    static void removeMetaFromFolder(const QString& folder, const QString& fileName);
+    void writeMetaToFolder(const QString& folder, const QString& fileName, FileOp& op);
+    void removeMetaFromFolder(const QString& folder, const QString& fileName, const FileOp* undone);
     // Praefix-Ersetzung mitsamt Enkeln.
     void remapExpanded(const QString& oldPath, const QString& newPath);
     bool isVisibleFolder(const QString& folderPath) const;
@@ -337,9 +348,9 @@ private:
     int  undoMove(const FileOp& op);                      // Verschiebung zurücknehmen; Rückgabe wie restoreFile
     // Rücknahme über eine Dateisystemgrenze: kopiert im Arbeitsfaden von `from` nach op.path.
     void startUndoCopy(const FileOp& op, const QString& from);
-    void bookUndo(const FileOp& op);                      // Metadaten und Zaehler nach dem Rueckweg
+    void bookUndo(FileOp op);                             // Metadaten und Zaehler nach dem Rueckweg
     void finishUndo(const FileOp& op, const QString& openFolder, bool ok);
-    void bookTransfer(const FileOp& op, bool move, const QString& destFolder);
+    void bookTransfer(FileOp op, bool move, const QString& destFolder);
     void finishTransfer(const QString& target, bool ok);
     void ensureTransferPool();
     void appendRowFor(const QString& filePath);           // Zeile ans Ende (Proxy sortiert)
@@ -429,12 +440,15 @@ private:
     JsonStorage* storageOfFile(const QString& filePath, int* row = nullptr);
     // Bereich 0 laeuft ueber m_tagManager, damit die Seitenleiste es mitbekommt.
     void collectMetaAt(const QString& folder, const QString& fileName, FileOp* op) const;
-    void dropMetaAt(const QString& folder, const QString& fileName);
-    void restoreMetaAt(const QString& folder, const QString& fileName, const FileOp& op);
+    // `undone`: der Vorgang, den dieses Entfernen zuruecknimmt.
+    void dropMetaAt(const QString& folder, const QString& fileName, const FileOp* undone = nullptr);
+    void restoreMetaAt(const QString& folder, const QString& fileName, FileOp& op);
+    static void attachMeta(JsonStorage& st, const QString& fileName, FileOp& op);
+    static void detachMeta(JsonStorage& st, const QString& fileName, const FileOp* undone);
     // Ueber Namen, nicht IDs: die eines fremden Ordners sind andere.
     static QStringList categoryNamesOf(JsonStorage& st, const QString& fileName);
     static void        attachCategories(JsonStorage& st, const QString& fileName,
-                                        const QStringList& names);
+                                        const QStringList& names, QStringList* created);
     static void        stripCategories(JsonStorage& st, const QString& fileName);
 
     QVector<FolderScope> m_scopes;        // [0] = geoeffneter Ordner
@@ -514,7 +528,11 @@ private:
     // Je Ziel einer laufenden Kopie ihr Vorgang; das Ziel gilt solange als belegt. Der Vorgang bleibt im
     // GUI-Faden, in den Arbeitsfaden gehen nur die beiden Pfade.
     // `undo`: eine Rücknahme; `destFolder` ist dann der Ordner, der beim Start offen war.
-    struct PendingTransfer { FileOp op; bool move = false; QString destFolder; bool undo = false; };
+    // `gruppe` nimmt eine nicht abgeschlossene Verschiebung in ihrem Destruktor zurück.
+    struct PendingTransfer {
+        FileOp op; bool move = false; QString destFolder; bool undo = false;
+        std::shared_ptr<mg::filegroup::Transfer> gruppe;
+    };
     QHash<QString, PendingTransfer> m_transferTargets;
     QList<std::function<void(int, int)>> m_importDone;
 

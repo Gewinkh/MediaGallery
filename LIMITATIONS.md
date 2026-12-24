@@ -31,9 +31,10 @@ and the system would pick the default among them at random.
 The other way round, on macOS *Open With* also lists the app for image, video and
 text formats it cannot show (for example `.psd`); opening one shows only its folder.
 
-**The frame rate setting works only in software mode.**
-Why: with OpenGL or Vulkan the graphics driver paces the frames to the screen, and
-the app has no way yet to draw fewer frames there. A screen reports only its current
+**The frame rate setting works only in software mode and with Vulkan on Wayland.**
+Why: with OpenGL the graphics driver paces the frames to the screen. The app's own
+pacing was tried there and made scrolling less even, so it stays off; Vulkan outside
+Wayland, Direct3D and Metal were not tried. A screen reports only its current
 refresh rate, so "(max)" marks that one, not the highest mode the monitor could switch to.
 Workaround: to save power on a fast screen with the graphics card, lower the
 monitor's refresh rate in the system settings.
@@ -46,6 +47,37 @@ desktop's: the app has already delivered the frame, gets no word of when it appe
 cannot even out the step that follows: up to one uneven step each time scrolling starts
 from rest.
 Workaround: none in the app.
+
+**With Vulkan, a lowered frame rate is less even than *Automatic*.**
+Why: at 72 on a 144 Hz screen only 44-78 % of the frames in fast scrolling appear at
+an even distance on the laptop screen (*Automatic*: usually above 80 %), because the app's timer and the
+graphics driver do not always meet the same refresh. It draws half the frames and so
+needs less power, which is why it can be chosen, but it is never switched on by itself.
+Workaround: *Automatic* in *Settings ▸ General*.
+
+**With Vulkan on a Linux laptop with two graphics cards, an external screen can show only about half its frames.**
+Why: without the Intel Vulkan driver, Vulkan draws on the NVIDIA card, and every frame is copied
+between the two cards. On a 144 Hz HDMI screen, fast scrolling in the gallery and in PDFs then
+reached about 70 frames per second (OpenGL: about 135). With the Intel driver installed, Vulkan
+normally draws on the Intel chip: 72-137 frames per second there, on the laptop screen 133-144.
+An external screen stays behind the laptop screen even then: its socket is wired to the NVIDIA
+card, so one copy remains, and the processor lowers its clock under light load.
+Workaround: install the Intel Vulkan driver (Arch: `vulkan-intel`), or choose OpenGL in *Settings ▸ General*.
+
+**MediaGallery does not choose the graphics card for Vulkan, the graphics driver does.**
+Why: this is on purpose. On Linux, Mesa's *Device-Select* layer puts the card the desktop runs on
+first; Arch installs it together with `vulkan-intel`. On a system without that layer, Vulkan may
+draw on the NVIDIA card although an Intel chip is there, with the copies described above.
+Workaround: install Mesa's Device-Select layer (Arch: `vulkan-mesa-implicit-layers`), or choose
+OpenGL in *Settings ▸ General*.
+
+**With Vulkan, the text editor shows slightly fewer frames in fast scrolling than the screen could.**
+Why: since the app paces Vulkan itself, input appears sooner and the steps are more
+even, but about 3 of 100 more refreshes than before get no new picture in long files
+(about 84 % arrive evenly, 86 % before). Gallery and PDF are not affected. Measured on
+the laptop's 144 Hz screen with KDE; other screen rates, slow scrolling, dragging the
+divider and moving the window between screens were not measured with Vulkan.
+Workaround: OpenGL.
 
 **In software mode, slow scrolling one wheel notch at a time occasionally shows a late frame.**
 Why: in the pause between two notches the system lowers the processor's speed to save power,
@@ -179,6 +211,32 @@ Why: dropping on the row itself puts the group *inside* the other one.
 Why: the app only sees what happens outside it when it looks; it then shows the
 bookmark greyed out with a warning triangle rather than guess where the folder went.
 Workaround: edit the bookmark's path, or tick the folder again in its group.
+
+**Replacing a file with a copy, or from another drive, needs room for both at the same time.**
+Why: the old file is only deleted once the new one is complete, so a failed copy never costs you the old one.
+Workaround: delete the old file first.
+
+**If the app is killed or the power fails while files are moved, hidden files named `.mgmove-...` can stay behind.**
+Why: nothing is deleted before the move is complete. `...-old-<name>` is a file that was about to be replaced or
+removed, `...-part-<name>` an unfinished copy. The app does not clean them up by itself.
+If you move between two folders of the *same* drive and that drive has no hard links (exFAT and FAT sticks, some network
+shares), a crash can also leave a file in the new folder while its notes are still in the old one. Nothing is lost then,
+the two are only apart. A move from one drive to another copies first and is not affected.
+Workaround: show hidden files; rename an `old` file you still want, delete the rest. Move notes left behind by hand.
+
+**After a power cut, or a stick pulled out without ejecting it, a move that looked finished may not be complete on the drive.**
+Why: the contents are written out before the original is deleted, but the final names on the target drive are not.
+Workaround: eject the stick before you pull it out.
+
+**Undoing a move fails if notes, a backup or a file with that name are in the old folder again.**
+Why: undo never overwrites anything. This happens when a file was still open while it was moved and its notes were
+saved to the old place afterwards.
+Workaround: drag the file back; you are then asked what to do.
+
+**A folder you have emptied can still hold a `<Folder>.mgstore`.**
+Why: when the last file leaves, only the tags of the files that left go with it. Categories and tags you created there
+yourself stay, so an inbox folder keeps its setup. Leftovers from versions before this one are not cleaned up either.
+Workaround: if you no longer need them, close the folder in the app and delete the file.
 
 **A deleted folder's bookmark only comes back with undo in the same session.**
 Why: the removed bookmarks are kept in memory until the folder is restored.

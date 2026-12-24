@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QVector>
 #include <limits>
+#include <utility>
 #include <QVariantMap>
 
 class MediaModel;
@@ -88,6 +89,7 @@ private:
     void         chainOf(int scope, QVector<int>* out) const;
     void onSourceDataChanged(const QModelIndex& topLeft, const QModelIndex& bottomRight,
                              const QList<int>& roles);
+    void flushThumbRows();
 
     QPointer<MediaProxyModel> m_proxy;
     QPointer<MediaModel>      m_src;
@@ -98,6 +100,10 @@ private:
     // Sammelt die vielen kleinen Einfügungen der inkrementellen Befüllung zu EINEM Neuaufbau je Ereignisdurchlauf.
     // Ohne das liefe der Aufbau je Charge einmal über alle Zeilen - quadratisch bei einem großen Ordner.
     QTimer m_rebuildTimer;
+    // Miniaturen einer Zeile treffen gemeinsam ein; einzeln gemeldet läse die Ansicht die ganze Zeile je Kachel neu.
+    // Spannen von Zeilen, gültig bis zum nächsten Umbau von `m_rows`.
+    QTimer m_thumbTimer;
+    QVector<std::pair<int, int>> m_thumbRows;
     QElapsedTimer m_lastRebuild;
     // Hat die QUELLE ihren Inhalt komplett getauscht (Ordnerwechsel, Reload, neue Sortierung)? Dann reicht der
     // Struktur-Diff nicht: die Zeilen können dieselbe Gestalt haben, tragen aber ganz andere Kacheln.

@@ -5,6 +5,8 @@
 #include <QElapsedTimer>
 #include <QVariantMap>
 
+#include <algorithm>
+
 //  MG_LOG_ROWS=1: je Neuaufbau eine Zeile mit Dauer und Umfang. Die Frage, die
 //  am Modell nicht zu beantworten ist: wie oft und wie teuer baut die Galerie
 //  ihre Zeilen waehrend eines Grosseinlesens neu?
@@ -16,6 +18,9 @@ GalleryRowModel::GalleryRowModel(QObject* parent)
     m_rebuildTimer.setSingleShot(true);
     m_rebuildTimer.setInterval(0);   // „sobald die Ereignisschleife atmet"
     connect(&m_rebuildTimer, &QTimer::timeout, this, &GalleryRowModel::rebuildNow);
+    m_thumbTimer.setSingleShot(true);
+    m_thumbTimer.setInterval(0);
+    connect(&m_thumbTimer, &QTimer::timeout, this, &GalleryRowModel::flushThumbRows);
 }
 
 QObject* GalleryRowModel::source() const {
@@ -211,6 +216,7 @@ void GalleryRowModel::rebuildNow() {
 // genau der Ruckler und der Sprung an den Anfang beim Auf- und Zuklappen.
 // Das Ende wird ohne first verglichen: die Indizes verschieben sich, die Gestalt nicht.
 void GalleryRowModel::applyRows(const QVector<Row>& next) {
+    flushThumbRows();     // die gemerkten Zeilennummern gelten nur bis hierher
     const auto sameShape = [](const Row& a, const Row& b) {
         return a.kind == b.kind && a.count == b.count && a.scope == b.scope
             && a.depth == b.depth
@@ -327,7 +333,35 @@ void GalleryRowModel::onSourceDataChanged(const QModelIndex& topLeft,
         last = r;
     }
     if (first < 0) return;
+    const bool nurMiniatur = !roles.isEmpty() && std::all_of(roles.begin(), roles.end(), [](int r) {
+        return r == MediaModel::ThumbUrlRole || r == MediaModel::ThumbStateRole;
+    });
+    if (nurMiniatur) {
+        if (m_thumbRows.isEmpty() || m_thumbRows.last() != std::pair(first, last))
+            m_thumbRows.append({ first, last });
+        if (!m_thumbTimer.isActive()) m_thumbTimer.start();
+        return;
+    }
     emit dataChanged(index(first), index(last), { TilesRole });
+}
+
+void GalleryRowModel::flushThumbRows() {
+    m_thumbTimer.stop();
+    if (m_thumbRows.isEmpty()) return;
+    QVector<std::pair<int, int>> spannen;
+    spannen.swap(m_thumbRows);     // ein Empfänger darf neue Meldungen auslösen
+    std::sort(spannen.begin(), spannen.end());
+    auto [von, bis] = spannen.first();
+    for (const auto& [a, b] : std::as_const(spannen)) {
+        if (a > bis + 1) {
+            emit dataChanged(index(von), index(bis), { TilesRole });
+            von = a;
+            bis = b;
+        } else {
+            bis = qMax(bis, b);
+        }
+    }
+    emit dataChanged(index(von), index(bis), { TilesRole });
 }
 
 int GalleryRowModel::rowOfIndex(int proxyRow) const {

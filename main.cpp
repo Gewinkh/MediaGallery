@@ -311,6 +311,7 @@ int main(int argc, char* argv[]) {
 
     startMark("Controller/Modelle stehen");
 
+    FrameClock::instance().prepare();
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral(":/qml"));
     engine.rootContext()->setContextProperty("galleryModel", &galleryModel);

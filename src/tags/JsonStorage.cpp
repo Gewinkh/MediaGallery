@@ -11,6 +11,7 @@
 #include <QSaveFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QDirIterator>
 
 #include <unordered_map>
 #include <QRandomGenerator>
@@ -18,6 +19,7 @@
 #include <QDataStream>
 
 #include <algorithm>
+#include <functional>
 
 JsonStorage::JsonStorage(QObject* parent) : QObject(parent) {
     //  Sammelndes Speichern: Ein Null-Timer feuert am Ende des laufenden
@@ -132,6 +134,7 @@ void JsonStorage::loadFolder(const QString& folderPath) {
     //  raus, bevor `m_folderPath` weiterzeigt, sonst landet er im falschen
     //  Ordner oder fällt ganz unter den Tisch.
     flushPendingSave();
+    if (folderPath != m_folderPath) m_departed.clear();
     m_folderPath = folderPath;
     m_fileMeta.clear();
     m_tagColors.clear();
@@ -750,5 +753,38 @@ void JsonStorage::renameFile(const QString& oldName, const QString& newName) {
 }
 
 void JsonStorage::removeFile(const QString& fileName) {
-    m_fileMeta.remove(fileName);
+    for (const QString& t : m_fileMeta.take(fileName).tags) m_departed.insert(t);
+}
+
+bool JsonStorage::dropUnused(const QStringList& tags, const QStringList& rootCategories) {
+    bool weg = m_categories.removeIf([&](const TagCategory& c) {
+        return rootCategories.contains(c.name) && c.files.isEmpty() && c.tags.isEmpty() && c.children.isEmpty();
+    }) > 0;
+    std::function<bool(const QList<TagCategory>&, const QString&)> inKategorie =
+        [&](const QList<TagCategory>& baum, const QString& tag) {
+            return std::any_of(baum.cbegin(), baum.cend(), [&](const TagCategory& c) {
+                return c.tags.contains(tag) || inKategorie(c.children, tag);
+            });
+        };
+    for (const QString& t : tags) {
+        const bool benutzt = inKategorie(m_categories, t)
+            || std::any_of(m_fileMeta.cbegin(), m_fileMeta.cend(),
+                           [&](const FileMeta& m) { return m.tags.contains(t); });
+        if (!benutzt && m_tagColors.remove(t)) weg = true;
+    }
+    return weg;
+}
+
+bool JsonStorage::dropDepartedIfEmpty() {
+    if (m_departed.isEmpty() || m_folderPath.isEmpty()) return false;
+    const QString eigene = mg::folderSidecarName(m_folderPath);
+    QDirIterator it(m_folderPath, QDir::Files);
+    while (it.hasNext()) {
+        const QString name = it.nextFileInfo().fileName();
+        // Auch die eigene Ablage, waehrend sie geschrieben wird (`<Name>.XXXXXX`), ist keine Datei des Nutzers.
+        if (!name.startsWith(eigene) && !mg::isCompanionFile(name, eigene)) return false;
+    }
+    const QStringList tags(m_departed.cbegin(), m_departed.cend());
+    m_departed.clear();
+    return dropUnused(tags, {});
 }

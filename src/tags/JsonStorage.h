@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QColor>
 #include <QList>
+#include <QSet>
 #include "core/MGStorage.h"
 #include "tags/TagCategory.h"
 
@@ -76,6 +77,10 @@ public:
 
     void renameFile(const QString& oldName, const QString& newName);
     void removeFile(const QString& fileName);
+    //  Beide speichern NICHT und melden, ob etwas wegfiel. Was noch eine Datei oder Kategorie traegt, bleibt.
+    bool dropUnused(const QStringList& tags, const QStringList& rootCategories);
+    //  Ist der Ordner leer, gehen die Tags der hier entfernten Dateien mit; sonst bliebe die Ablage allein zurueck.
+    bool dropDepartedIfEmpty();
 
     void deleteTag(const QString& tag);
     // Umbenennen OHNE die Datei-Zuordnungen zu verlieren: "löschen + neu registrieren" nahm den Tag jeder Datei weg
@@ -109,6 +114,7 @@ private:
     QHash<QString, FileMeta> m_fileMeta;
     QHash<QString, QColor>   m_tagColors;
     QList<TagCategory>       m_categories;
+    QSet<QString>            m_departed;      // Tags entfernter Dateien, solange der Ordner offen ist
 
     //  Im Arbeitsfaden: Bauen und Schreiben kosten bei 20.000 Dateien 40 ms,
     //  die sonst zwischen Geste und naechstem Bild liegen. EIN Faden, damit die

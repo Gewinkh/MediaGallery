@@ -1,6 +1,7 @@
 #include "media/MediaModel.h"
 
 #include "media/ContentSniff.h"
+#include "media/FileGroup.h"
 
 #include "core/EditSidecar.h"
 #include "core/AppSettings.h"
@@ -26,6 +27,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <system_error>
+#include <utility>
 #include <QPointer>
 #include <QRunnable>
 #include <QElapsedTimer>
@@ -424,8 +426,7 @@ void MediaModel::rebuild(const QString& folderPath) {
     // m_expanded bleibt: daraus setzt sich der Unterbaum beim Einlesen wieder zusammen, ein Reload klappt nichts zu.
     m_scopes.clear();
     m_scopeOfPath.clear();
-    qDeleteAll(m_scopeStorage);
-    m_scopeStorage.clear();
+    qDeleteAll(std::exchange(m_scopeStorage, {}));      // ihr letztes Speichern meldet sich noch
     // Gezaehlte Staende sind nach einem Neuaufbau nicht mehr zu trauen.
     ++m_countGeneration;
     m_folderCounts.clear();
@@ -1118,8 +1119,7 @@ void MediaModel::reload() {
 
 void MediaModel::dropScopeSidecars() {
     if (m_scopeStorage.isEmpty()) return;
-    qDeleteAll(m_scopeStorage);         // bewusst OHNE saveCurrentFolder, s. Header
-    m_scopeStorage.clear();
+    qDeleteAll(std::exchange(m_scopeStorage, {}));     // bewusst OHNE saveCurrentFolder, s. Header
     reload();
 }
 
@@ -1309,6 +1309,7 @@ JsonStorage* MediaModel::storageForScope(int scope) {
     if (it != m_scopeStorage.constEnd()) return it.value();
     // Lazy, erst beim ersten Zugriff; this als Elternteil raeumt sie mit ab.
     auto* st = new JsonStorage(this);
+    connect(st, &JsonStorage::folderWritten, this, &MediaModel::folderMetaWritten);
     st->loadFolder(m_scopes.at(scope).path);
     if (m_sammelSchreiben) st->setDeferredSaves(true);
     m_scopeStorage.insert(scope, st);
@@ -1322,6 +1323,21 @@ JsonStorage* MediaModel::storageForFolder(const QString& folder) {
     if (s > 0 && s < m_scopes.size() && m_scopes.at(s).active)
         return storageForScope(s);
     return nullptr;      // nicht offen -> kurzlebiger Weg (writeMetaToFolder)
+}
+
+void MediaModel::rereadFolderMeta(const QString& folderPath) {
+    const int scope = m_scopeOfPath.value(folderPath, -1);
+    JsonStorage* st = scope > 0 ? m_scopeStorage.value(scope, nullptr) : nullptr;
+    if (!st) return;                     // noch nie gelesen: der erste Zugriff liest frisch
+    st->loadFolder(folderPath);
+    for (int r = 0; r < m_items.size(); ++r) {
+        MediaItem& it = m_items[r];
+        if (it.scope != scope || it.isFolder()) continue;
+        const QStringList neu = st->getTags(it.fileName());
+        if (neu == it.tags) continue;
+        it.tags = neu;
+        emitRow(r, { TagsRole });
+    }
 }
 
 static QString categoryIdByName(const QList<TagCategory>& list, const QString& name) {
@@ -1349,7 +1365,7 @@ QStringList MediaModel::categoryNamesOf(JsonStorage& st, const QString& fileName
 }
 
 void MediaModel::attachCategories(JsonStorage& st, const QString& fileName,
-                                  const QStringList& names) {
+                                  const QStringList& names, QStringList* created) {
     if (names.isEmpty()) return;
     QList<TagCategory>& cats = st.categoriesRef();
     for (const QString& wanted : names) {
@@ -1367,6 +1383,7 @@ void MediaModel::attachCategories(JsonStorage& st, const QString& fileName,
             fresh.name  = wanted;
             fresh.color = QColor(0, 179, 161);
             cats.append(fresh);
+            created->append(wanted);
             found = &cats.last();
         }
         if (!found->files.contains(fileName))
@@ -1390,38 +1407,56 @@ void MediaModel::collectMetaAt(const QString& folder, const QString& fileName,
     auto* st = const_cast<MediaModel*>(this)->storageForFolder(folder);
     if (!st) return;
     op->tags          = st->getTags(fileName);
+    op->tagColors.clear();
+    // Die Farbe des offenen Ordners geht vor: sie steht an der Kachel.
+    const QHash<QString, QColor> root = m_storage.tagColors();
+    for (const QString& t : std::as_const(op->tags))
+        op->tagColors.insert(t, root.contains(t) ? root.value(t) : st->tagColor(t));
     op->categoryIds.clear();                       // IDs gelten nur im eigenen Baum
     op->categoryNames = categoryNamesOf(*st, fileName);
     // Kein Datum: es haengt an der Datei und wandert mit ihr.
 }
 
-void MediaModel::dropMetaAt(const QString& folder, const QString& fileName) {
-    if (folder == m_folder) { dropMeta(fileName); return; }
+void MediaModel::attachMeta(JsonStorage& st, const QString& fileName, FileOp& op) {
+    op.newTags.clear();
+    op.newCategories.clear();
+    if (!op.tags.isEmpty()) {
+        QStringList tags = st.getTags(fileName);
+        const QHash<QString, QColor> known = st.tagColors();
+        for (const QString& t : std::as_const(op.tags)) {
+            if (!tags.contains(t)) tags.append(t);
+            // Kennt der Zielordner den Tag schon, behaelt er seine Farbe - sonst faerbte
+            // eine hereingeschobene Datei alle Dateien mit diesem Tag um.
+            if (known.contains(t)) continue;
+            op.newTags.append(t);
+            if (const QColor c = op.tagColors.value(t); c.isValid()) st.setTagColor(t, c);
+        }
+        st.setTags(fileName, tags);
+    }
+    attachCategories(st, fileName, op.categoryNames, &op.newCategories);
+}
+
+void MediaModel::detachMeta(JsonStorage& st, const QString& fileName, const FileOp* undone) {
+    st.removeFile(fileName);
+    stripCategories(st, fileName);
+    // Ein Rueckweg nimmt nur weg, was der Vorgang selbst angelegt hat.
+    if (undone) st.dropUnused(undone->newTags, undone->newCategories);
+    else        st.dropDepartedIfEmpty();
+}
+
+void MediaModel::dropMetaAt(const QString& folder, const QString& fileName, const FileOp* undone) {
+    if (folder == m_folder) { dropMeta(fileName, undone); return; }
     JsonStorage* st = storageForFolder(folder);
-    if (!st) { removeMetaFromFolder(folder, fileName); return; }
-    st->removeFile(fileName);
-    stripCategories(*st, fileName);
+    if (!st) { removeMetaFromFolder(folder, fileName, undone); return; }
+    detachMeta(*st, fileName, undone);
     st->saveCurrentFolder();
 }
 
-void MediaModel::restoreMetaAt(const QString& folder, const QString& fileName,
-                               const FileOp& op) {
+void MediaModel::restoreMetaAt(const QString& folder, const QString& fileName, FileOp& op) {
     if (folder == m_folder) { restoreMeta(fileName, op); return; }
     JsonStorage* st = storageForFolder(folder);
-    if (!st) { writeMetaToFolder(folder, fileName, op, m_storage.tagColors()); return; }
-    if (!op.tags.isEmpty()) {
-        QStringList tags = st->getTags(fileName);
-        const QHash<QString, QColor> colors = m_storage.tagColors();
-        for (const QString& t : op.tags) {
-            const bool knownThere = st->tagColors().contains(t);
-            if (!tags.contains(t)) tags.append(t);
-            st->ensureTagRegistered(t);
-            const auto c = colors.constFind(t);
-            if (!knownThere && c != colors.constEnd()) st->setTagColor(t, c.value());
-        }
-        st->setTags(fileName, tags);
-    }
-    attachCategories(*st, fileName, op.categoryNames);
+    if (!st) { writeMetaToFolder(folder, fileName, op); return; }
+    attachMeta(*st, fileName, op);
     st->saveCurrentFolder();
 }
 
@@ -1647,30 +1682,43 @@ void MediaModel::clearFileHistory() {
 
 void MediaModel::collectMeta(const QString& fileName, FileOp* op) const {
     op->tags          = m_tagManager.tagsForFile(fileName);
+    op->tagColors.clear();
+    for (const QString& t : std::as_const(op->tags)) op->tagColors.insert(t, m_storage.tagColor(t));
     op->categoryIds   = m_tagManager.categoryIdsForFile(fileName);
 }
 
-void MediaModel::dropMeta(const QString& fileName) {
+void MediaModel::dropMeta(const QString& fileName, const FileOp* undone) {
     m_storage.removeFile(fileName);
     // Kategorien liegen nicht in den Datei-Metadaten, sondern in den Kategorien
     // selbst - ohne diesen Schritt bliebe der Name dort als Waise.
     for (const QString& id : m_tagManager.categoryIdsForFile(fileName))
         m_tagManager.removeFileFromCategory(id, fileName);
+    const bool less = undone ? m_storage.dropUnused(undone->newTags, undone->newCategories)
+                             : m_storage.dropDepartedIfEmpty();
+    if (less) m_tagManager.notePersistedStateReloaded();     // Filterleiste und Seitenleiste
     m_storage.saveCurrentFolder();
 }
 
-void MediaModel::restoreMeta(const QString& fileName, const FileOp& op) {
-    for (const QString& tag : op.tags)
+void MediaModel::restoreMeta(const QString& fileName, FileOp& op) {
+    op.newTags.clear();
+    op.newCategories.clear();
+    const QHash<QString, QColor> known = m_storage.tagColors();
+    for (const QString& tag : std::as_const(op.tags)) {
         m_tagManager.addTagToFile(fileName, tag);
-    for (const QString& id : op.categoryIds)
+        if (known.contains(tag)) continue;
+        op.newTags.append(tag);
+        if (const QColor c = op.tagColors.value(tag); c.isValid()) m_storage.setTagColor(tag, c);
+    }
+    for (const QString& id : std::as_const(op.categoryIds))
         m_tagManager.addFileToCategory(id, fileName);
     if (op.categoryIds.isEmpty()) {
-        for (const QString& name : op.categoryNames) {
+        for (const QString& name : std::as_const(op.categoryNames)) {
             QString id = categoryIdByName(m_tagManager.categories(), name);
             if (id.isEmpty()) {
                 TagCategory fresh = TagCategory::create(name);
                 fresh.color = QColor(0, 179, 161);
                 m_tagManager.addCategory(fresh);
+                op.newCategories.append(name);
                 id = fresh.id;
             }
             m_tagManager.addFileToCategory(id, fileName);
@@ -1681,65 +1729,22 @@ void MediaModel::restoreMeta(const QString& fileName, const FileOp& op) {
 
 // Eigene, kurzlebige Instanz: die laufende JsonStorage gehoert dem offenen
 // Ordner und darf nicht umgeschaltet werden.
-void MediaModel::writeMetaToFolder(const QString& folder, const QString& fileName,
-                                   const FileOp& op,
-                                   const QHash<QString, QColor>& tagColors) {
+void MediaModel::writeMetaToFolder(const QString& folder, const QString& fileName, FileOp& op) {
     if (op.tags.isEmpty() && op.categoryNames.isEmpty())
         return;
     JsonStorage dest;
     dest.loadFolder(folder);
-    if (!op.tags.isEmpty()) {
-        QStringList tags = dest.getTags(fileName);
-        for (const QString& t : op.tags) {
-            // Kennt der Zielordner den Tag schon, behaelt er seine Farbe - sonst faerbte
-            // eine hereingeschobene Datei alle Dateien mit diesem Tag um.
-            const bool knownThere = dest.tagColors().contains(t);
-            if (!tags.contains(t)) tags.append(t);
-            dest.ensureTagRegistered(t);
-            const auto it = tagColors.constFind(t);
-            if (!knownThere && it != tagColors.constEnd())
-                dest.setTagColor(t, it.value());
-        }
-        dest.setTags(fileName, tags);
-    }
-    if (!op.categoryNames.isEmpty()) {
-        QList<TagCategory>& cats = dest.categoriesRef();
-        for (const QString& wanted : op.categoryNames) {
-            TagCategory* found = nullptr;
-            std::function<void(QList<TagCategory>&)> walk = [&](QList<TagCategory>& list) {
-                for (TagCategory& c : list) {
-                    if (!found && c.name == wanted) { found = &c; return; }
-                    if (!found) walk(c.children);
-                }
-            };
-            walk(cats);
-            if (!found) {
-                TagCategory fresh;
-                fresh.id    = QUuid::createUuid().toString(QUuid::WithoutBraces);
-                fresh.name  = wanted;
-                fresh.color = QColor(0, 179, 161);
-                cats.append(fresh);
-                found = &cats.last();
-            }
-            if (!found->files.contains(fileName))
-                found->files.append(fileName);
-        }
-    }
+    attachMeta(dest, fileName, op);
     dest.saveFolder(folder);
+    emit folderMetaWritten(folder);
 }
 
-void MediaModel::removeMetaFromFolder(const QString& folder, const QString& fileName) {
+void MediaModel::removeMetaFromFolder(const QString& folder, const QString& fileName, const FileOp* undone) {
     JsonStorage dest;
     dest.loadFolder(folder);
-    dest.removeFile(fileName);
-    std::function<void(QList<TagCategory>&)> strip = [&](QList<TagCategory>& list) {
-        for (TagCategory& c : list) {
-            c.files.removeAll(fileName);
-            strip(c.children);
-        }
-    };
-    strip(dest.categoriesRef());
+    detachMeta(dest, fileName, undone);
     dest.saveFolder(folder);
+    emit folderMetaWritten(folder);
 }
 
 namespace {
@@ -2017,7 +2022,7 @@ static QString freeTargetPath(const QString& destFolder, const QString& fileName
     const QString suffix = fi.suffix().isEmpty() ? QString()
                                                  : QStringLiteral(".") + fi.suffix();
     QString candidate = QDir(destFolder).filePath(fileName);
-    for (int n = 2; (QFileInfo::exists(candidate) || unterwegs.contains(candidate)) && n < 10000; ++n)
+    for (int n = 2; (mg::filegroup::occupied(candidate) || unterwegs.contains(candidate)) && n < 10000; ++n)
         candidate = QDir(destFolder).filePath(base + QStringLiteral(" (")
                                               + QString::number(n) + QStringLiteral(")") + suffix);
     return candidate;
@@ -2028,6 +2033,10 @@ QString MediaModel::transferTargetName(const QString& filePath,
     const QString name = QFileInfo(filePath).fileName();
     if (name.isEmpty() || destFolder.isEmpty()) return {};
     return QFileInfo(freeTargetPath(destFolder, name, m_transferTargets)).fileName();
+}
+
+QStringList MediaModel::transferUnits(const QStringList& paths) const {
+    return mg::filegroup::withoutCompanions(paths);
 }
 
 int MediaModel::transferToFolder(const QString& filePath, const QString& destFolder,
@@ -2042,10 +2051,10 @@ int MediaModel::transferToFolder(const QString& filePath, const QString& destFol
     const QString name = src.fileName();
     QString target = QDir(destFolder).filePath(name);
     const bool unterwegs = m_transferTargets.contains(target);
-    if (unterwegs || QFileInfo::exists(target)) {
+    if (unterwegs || mg::filegroup::occupied(target)) {
         if (collision == 0) return 1;                 // Aufrufer fragt nach
         if (collision == 2) target = freeTargetPath(destFolder, name, m_transferTargets);
-        else if (unterwegs || !QFile::remove(target)) return 2;    // ersetzen
+        else if (unterwegs) return 2;
     }
 
     FileOp op;
@@ -2059,27 +2068,24 @@ int MediaModel::transferToFolder(const QString& filePath, const QString& destFol
         op.categoryNames = m_tagManager.categoriesForFile(name);
 
     const QString ziel = mg::normalizedFolder(destFolder);
+    const auto gruppe = std::make_shared<mg::filegroup::Transfer>(filePath, target, collision == 1);
     if (move) {
+        using Result = mg::filegroup::Transfer::Result;
         ++m_suppressWatch;
-        // Nicht QFile::rename: das kopiert über eine Dateisystemgrenze selbst, und zwar in diesem Faden.
-        std::error_code ec;
-        std::filesystem::rename(QFileInfo(filePath).filesystemFilePath(),
-                                QFileInfo(target).filesystemFilePath(), ec);
+        const Result r = gruppe->rename();
         --m_suppressWatch;
-        if (!ec) { bookTransfer(op, true, ziel); return 0; }
+        if (r == Result::Done) { bookTransfer(op, true, ziel); return 0; }
+        if (r == Result::Failed) return 2;
     }
     // Kopie oder anderes Dateisystem: das dauert so lange, wie die Platte braucht (500 MB auf einen Stick
     // rund 17 s), und stand vorher im GUI-Faden.
     ensureTransferPool();
-    m_transferTargets.insert(target, PendingTransfer{ op, move, ziel });
+    m_transferTargets.insert(target, PendingTransfer{ op, move, ziel, false, gruppe });
     m_transferPool->start(QRunnable::create(
-        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, filePath, target, move]() {
-            bool ok = QFile::copy(filePath, target);
-            // Abbruch beim Beenden: eine halbe Verschiebung bliebe ohne Tags doppelt liegen.
-            if (ok && move && cancel->load(std::memory_order_relaxed)) {
-                QFile::remove(target);
-                ok = false;
-            }
+        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, gruppe, target, move]() {
+            // Beim Beenden: eine Kopie läuft zu Ende, eine Verschiebung bliebe ohne Tags doppelt liegen.
+            const bool ok = gruppe->copy(move ? cancel.get() : nullptr);
+            if (ok && !move) gruppe->accept();
             MediaModel* o = owner.data();
             if (!o || cancel->load(std::memory_order_relaxed)) return;
             QMetaObject::invokeMethod(o, [o, target, ok]() {
@@ -2096,7 +2102,7 @@ void MediaModel::ensureTransferPool() {
     m_transferCancel = std::make_shared<std::atomic<bool>>(false);
 }
 
-void MediaModel::bookTransfer(const FileOp& op, bool move, const QString& destFolder) {
+void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder) {
     if (move) {
         const QFileInfo src(op.path);
         const QFileInfo dst(op.movedTo);
@@ -2107,6 +2113,7 @@ void MediaModel::bookTransfer(const FileOp& op, bool move, const QString& destFo
         --m_suppressWatch;
         // Ohne Zeile ist der Ordner inzwischen verlassen, und der Rückweg gehört zum offenen Ordner.
         if (dropRowFor(op.path)) pushUndo(op);
+        for (const QString& c : mg::filegroup::companions(op.path)) dropRowFor(c);
         invalidateFolderCount(src.absolutePath());
     }
     // Auch beim Kopieren waechst der Zielordner.
@@ -2120,7 +2127,7 @@ void MediaModel::finishTransfer(const QString& target, bool ok) {
     const bool move = lauf.move;
     if (ok && move) {
         ++m_suppressWatch;
-        if (!QFile::remove(op.path)) { QFile::remove(op.movedTo); ok = false; }
+        ok = lauf.gruppe->removeSources();
         --m_suppressWatch;
     }
     if (ok) {
@@ -2373,27 +2380,31 @@ bool MediaModel::deleteItem(const QString& filePath) {
 // Scheitert der Rueckweg, bleibt alles wie es ist.
 int MediaModel::undoMove(const FileOp& op) {
     if (op.movedTo.isEmpty() || !QFileInfo::exists(op.movedTo)) return 2;
-    if (QFileInfo::exists(op.path) || m_transferTargets.contains(op.path)) return 2;
+    if (mg::filegroup::occupied(op.path) || m_transferTargets.contains(op.path)) return 2;
 
+    using Result = mg::filegroup::Transfer::Result;
     ++m_suppressWatch;
-    std::error_code ec;
-    std::filesystem::rename(QFileInfo(op.movedTo).filesystemFilePath(),
-                            QFileInfo(op.path).filesystemFilePath(), ec);
+    const Result r = mg::filegroup::Transfer(op.movedTo, op.path, false).rename();
     --m_suppressWatch;
-    if (ec) { startUndoCopy(op, op.movedTo); return 3; }
+    if (r == Result::Failed) return 2;
+    if (r == Result::NotRenamable) { startUndoCopy(op, op.movedTo); return 3; }
     bookUndo(op);
     return 0;
 }
 
-void MediaModel::bookUndo(const FileOp& op) {
+void MediaModel::bookUndo(FileOp op) {
     const QFileInfo ziel(op.path);
     ++m_suppressWatch;
     if (op.kind == FileOp::Kind::Move)
-        dropMetaAt(QFileInfo(op.movedTo).absolutePath(), QFileInfo(op.movedTo).fileName());
+        dropMetaAt(QFileInfo(op.movedTo).absolutePath(), QFileInfo(op.movedTo).fileName(), &op);
     restoreMetaAt(ziel.absolutePath(), ziel.fileName(), op);
     --m_suppressWatch;
-    if (op.kind == FileOp::Kind::Move) invalidateFolderCount(QFileInfo(op.movedTo).absolutePath());
     invalidateFolderCount(ziel.absolutePath());
+    if (op.kind != FileOp::Kind::Move) return;
+    invalidateFolderCount(QFileInfo(op.movedTo).absolutePath());
+    // Der Nachleser hilft hier nicht: nach dem Rückweg gleicht der Fingerabdruck wieder dem von vorher.
+    if (!m_showAllFiles || m_fillTimer.isActive() || hasMoreToFill()) return;
+    for (const QString& c : mg::filegroup::companions(op.path)) adoptFile(c);
 }
 
 namespace {
@@ -2418,16 +2429,21 @@ bool moveAcross(const QList<std::pair<QString, QString>>& paare, const std::atom
 }  // namespace
 
 void MediaModel::startUndoCopy(const FileOp& op, const QString& from) {
-    QList<std::pair<QString, QString>> paare{ { from, op.path } };
-    if (op.kind != FileOp::Kind::Move) {
-        paare.append({ op.sidecarTrashPath, op.sidecarPath });
-        paare.append({ op.bakTrashPath, op.bakPath });
-    }
+    const QList<std::pair<QString, QString>> paare{ { from, op.path },
+                                                    { op.sidecarTrashPath, op.sidecarPath },
+                                                    { op.bakTrashPath, op.bakPath } };
     ensureTransferPool();
-    m_transferTargets.insert(op.path, PendingTransfer{ op, true, m_folder, true });
+    m_transferTargets.insert(op.path, PendingTransfer{ op, true, m_folder, true, {} });
     m_transferPool->start(QRunnable::create(
-        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, paare, target = op.path]() {
-            const bool ok = moveAcross(paare, *cancel);
+        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, paare, from, target = op.path,
+         verschoben = op.kind == FileOp::Kind::Move]() {
+            bool ok = false;
+            if (verschoben) {
+                mg::filegroup::Transfer gruppe(from, target, false);
+                ok = gruppe.copy(cancel.get()) && gruppe.removeSources();
+            } else {
+                ok = moveAcross(paare, *cancel);
+            }
             MediaModel* o = owner.data();
             if (!o || cancel->load(std::memory_order_relaxed)) return;
             QMetaObject::invokeMethod(o, [o, target, ok]() {

@@ -151,15 +151,16 @@ QObject* AppController::addPane() {
     connect(&pane->mediaModel(), &MediaModel::folderRestored, this, &AppController::bookmarksFolderRestored);
     //  Beide Haelften koennen denselben Ordner offen haben. Wer schreibt, sagt es;
     //  die andere liest nach, sonst stuende dort der Stand von vorher.
-    connect(&pane->storage(), &JsonStorage::folderWritten, this,
-            [this, pane](const QString& folder) {
+    const auto ablageGeschrieben = [this, pane](const QString& folder) {
         if (folder.isEmpty()) return;
         for (PaneController* andere : m_panes) {
             if (andere == pane) continue;
-            if (andere->currentFolder() != folder) continue;
-            andere->uebernimmFremdenStand();
+            if (andere->currentFolder() == folder) andere->uebernimmFremdenStand();
+            else                                   andere->mediaModel().rereadFolderMeta(folder);
         }
-    });
+    };
+    connect(&pane->storage(), &JsonStorage::folderWritten, this, ablageGeschrieben);
+    connect(&pane->mediaModel(), &MediaModel::folderMetaWritten, this, ablageGeschrieben);
     //  Der Rueckgaengig-Stapel gehoert dem ORDNER: hat die andere Haelfte
     //  denselben offen, arbeiten beide auf demselben.
     connect(pane, &PaneController::undoStackDetached, this,

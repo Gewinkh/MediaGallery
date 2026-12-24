@@ -7,8 +7,9 @@
 
 class QQuickWindow;
 
-// Takt der Animationen auf dem Software-Backend. Dessen Render-Schleife laesst Qts 16-ms-Uhr stehen, die auch auf
-// einem 144-Hz-Schirm nur ~60 Bilder/s anstoesst; OpenGL/Vulkan takten selbst mit dem Schirm und bleiben unberuehrt.
+// Takt der Animationen auf dem Software-Backend und auf Vulkan unter Wayland. Software: Qts 16-ms-Uhr stiesse auch auf
+// einem 144-Hz-Schirm nur ~60 Bilder/s an. Vulkan: Qts Treiber zeigt Eingaben etwa doppelt so spaet. OpenGL und alles
+// uebrige behalten Qts Takt; dort waere die eigene Uhr ungleichmaessiger.
 // Getickt wird an den Bildanforderungen des Compositors, die Zeit springt um ganze Perioden: gleicher Schritt je Bild.
 class FrameClock : public QAnimationDriver {
     Q_OBJECT
@@ -20,6 +21,9 @@ public:
     // Ganzzahlige Teiler der Schirmrate ab 20 Hz, aufsteigend; die Schirmrate selbst ist immer dabei.
     static QList<int> stufen(int schirmHz);
 
+    // Vor dem ersten QQuickWindow rufen: dessen Render-Schleife setzt sonst ihren eigenen Treiber, unabloesbar.
+    void prepare();
+    static bool preparable(int api, const QString& plattform, bool ueberschrieben);
     void attach(QQuickWindow* w);
     void setWanted(int hz);
     // Nimmt eine neue Schirmrate an; der gemerkte Wunsch bleibt, nur die wirksame Rate wird neu bestimmt.
@@ -29,7 +33,7 @@ public:
     int effectiveHz() const { return m_hz; }
     int skip() const { return m_k; }
     double periodMs() const { return m_periode; }
-    bool applies() const { return m_software; }
+    bool applies() const { return m_aktiv; }
     // Das naechste Bild nie bis zum Tick aufschieben (Videobilder): sie haben ihren eigenen Takt.
     void dringend() { m_dringend = true; }
 
@@ -68,7 +72,8 @@ private:
     int m_schirmHz = 60;
     int m_hz = 60;
     int m_k = 1;
-    bool m_software = false;
+    bool m_aktiv = false;
+    bool m_renderFaden = false;
     bool m_installiert = false;
     bool m_gerastet = false;
     bool m_wartet = false;

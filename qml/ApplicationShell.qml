@@ -673,7 +673,8 @@ ApplicationWindow {
     }
     function _dropPathsIntoFolder(paths, destFolder) {
         if (!paths || paths.length === 0 || destFolder.length === 0) return
-        const neu = paths.map(p => ({ p: p, d: destFolder }))
+        const owner = shell._modelOwning(paths[0])
+        const neu = (owner ? owner.transferUnits(paths) : paths).map(p => ({ p: p, d: destFolder }))
         if (shell._dropOwner) { shell._dropQueue = shell._dropQueue.concat(neu); return }
         shell._dropQueue = neu
         shell._dropOk    = 0

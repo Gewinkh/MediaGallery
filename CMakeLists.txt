@@ -354,6 +354,8 @@ add_library(mg_lib STATIC
 
     src/media/ContentSniff.cpp
     src/media/ContentSniff.h
+    src/media/FileGroup.cpp
+    src/media/FileGroup.h
     src/media/FolderService.cpp
     src/media/FolderService.h
     src/media/GalleryRowModel.cpp
