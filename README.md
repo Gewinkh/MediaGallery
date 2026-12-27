@@ -150,8 +150,9 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Vulkan on Wayland**: Scrolling now reacts 25–65 % sooner to mouse wheel input and moves in even steps. The *Frame rate* setting now also works with Vulkan, with *Automatic* remaining the default.
-- **Fix**: **Moving files**: Notes, tags and backup copies now move, copy and undo together with their files. Replacing a file also removes its old notes and backup, while keeping the original safe until the replacement is complete. Undoing moves or emptying folders no longer leaves `.mgstore` files behind, and moved files retain their tags when both halves are open.
+- **Fix**: **Moving files**: Files open in an editor are now closed before moving. If there are unsaved changes, the file stays in place and is identified, preventing edits from being lost or left in the old folder.
+- **Fix**: **Make document searchable**: Opening another PDF or closing the document now cancels an ongoing search operation. This prevents other PDFs from being deleted or modified.
+- **Fix**: **PDF pages**: Failed page changes or undo operations, for example due to a full disk, no longer risk losing the PDF or its notes. The app reports the failure and keeps the backup next to the PDF until all changes are safely written. Text entered just before closing is also preserved.
 
 ---
 

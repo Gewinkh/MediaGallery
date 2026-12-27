@@ -164,6 +164,10 @@ Item {
             root.dirty = false
     }
 
+    OpenDocument {
+        path: root._readOnly ? "" : root.currentPath
+        pending: root.dirty || editor.inputMethodComposing
+    }
     function release() {
         root.save()                       // beim Verlassen sichern (kein Datenverlust)
         Viewer.dropTextPdfPreview(root._pdfToken)

@@ -32,6 +32,8 @@ class MediaModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int  count       READ count       NOTIFY countChanged)
     Q_PROPERTY(QString folder   READ folder      NOTIFY folderChanged)
+    // Datei, die der letzte Vorgang nicht bewegt hat, weil ein Editor sie noch schreibt; sonst leer.
+    Q_PROPERTY(QString heldByEditor READ heldByEditor)
     Q_PROPERTY(int  selectionCount READ selectionCount NOTIFY selectionChanged)
     // Zaehlt jede Auswahlaenderung hoch. selectionCount genuegt als Bindung nicht:
     // ein wandernder Auswahlrahmen kann gleich viele, aber andere Kacheln treffen.
@@ -256,7 +258,8 @@ public:
     // Gelöscht wird in den Papierkorb - das macht den Rückweg möglich; der Stapel lebt nur für die Sitzung.
     // `collision`: 0 fragen, 1 ersetzen, 2 umbenennen. Beim Verschieben wandern Tags, Kategorie und Datum mit.
     // Notizen und Sicherungskopie gehen mit; eine verwaiste am Ziel belegt den Namen, Ersetzen entfernt auch sie.
-    // Rückgabe 0 fertig, 1 Name belegt, 2 gescheitert, 3 Kopie läuft: das Ergebnis kommt als `transferFinished`.
+    // Rückgabe 0 fertig, 1 Name belegt, 2 gescheitert, 3 Kopie läuft: das Ergebnis kommt als `transferFinished`,
+    // 4 noch ungespeichert in einem Editor (`heldByEditor`). Fertig gespeicherte Kacheln gehen vorher zu.
     Q_INVOKABLE int     transferToFolder(const QString& filePath, const QString& destFolder,
                                          bool move, int collision = 0);
     Q_INVOKABLE QString transferTargetName(const QString& filePath,
@@ -271,7 +274,9 @@ public:
     // Eine eben entstandene Datei sofort als Zeile, ohne auf den Nachleser zu warten.
     void adoptFile(const QString& filePath);
 
+    QString heldByEditor() const { return m_heldByEditor; }
     // true auch, wenn eine Rücknahme über eine Dateisystemgrenze noch kopiert; deren Ende meldet `undoFinished`.
+    // false mit unverändertem Stapel: der oberste Schritt geht gerade nicht, ältere werden dann nicht angefasst.
     Q_INVOKABLE bool    undoFileOp();
     Q_INVOKABLE bool    redoFileOp();
     Q_INVOKABLE QString undoFileOpName() const;
@@ -296,6 +301,7 @@ signals:
     void folderMetaWritten(const QString& folderPath);
     void fileHistoryChanged();      // Undo-/Redo-Stapel der Datei-Vorgänge
     void transferFinished(const QString& filePath, const QString& target, bool move, int result);
+    // Auch für ein Wiederholen, das erst nach der Kopie scheitert.
     void undoFinished(const QString& filePath, bool ok);
     void expansionChanged();        // ein Unterordner wurde auf-/zugeklappt
     // Datum liess sich nicht an die Datei schreiben, steht nur im Sidecar.
@@ -345,11 +351,15 @@ private:
     void remapExpanded(const QString& oldPath, const QString& newPath);
     bool isVisibleFolder(const QString& folderPath) const;
     bool pushUndo(const FileOp& op);                      // Stapel + Signal
-    int  undoMove(const FileOp& op);                      // Verschiebung zurücknehmen; Rückgabe wie restoreFile
+    // Wie restoreFile; 2 = der Rückweg ist verloren, 4 = er geht jetzt nicht und bleibt auf dem Stapel.
+    int  undoMove(const FileOp& op);
+    bool releaseEditors(const QString& filePath);         // false: noch etwas zu schreiben, `heldByEditor` steht
+    int  startTransfer(const QString& filePath, const QString& destFolder, bool move, int collision, bool redo);
     // Rücknahme über eine Dateisystemgrenze: kopiert im Arbeitsfaden von `from` nach op.path.
     void startUndoCopy(const FileOp& op, const QString& from);
     void bookUndo(FileOp op);                             // Metadaten und Zaehler nach dem Rueckweg
-    void finishUndo(const FileOp& op, const QString& openFolder, bool ok);
+    struct PendingTransfer;
+    void finishUndo(const PendingTransfer& lauf, bool ok);
     void bookTransfer(FileOp op, bool move, const QString& destFolder);
     void finishTransfer(const QString& target, bool ok);
     void ensureTransferPool();
@@ -532,10 +542,14 @@ private:
     struct PendingTransfer {
         FileOp op; bool move = false; QString destFolder; bool undo = false;
         std::shared_ptr<mg::filegroup::Transfer> gruppe;
+        bool replace = false, redo = false;
+        qsizetype stackPos = 0;                 // `undo`: Platz des Eintrags, falls er zurückmuss
+        QString openFolder = {};                // `redo`: wie `destFolder` bei `undo`
     };
     QHash<QString, PendingTransfer> m_transferTargets;
     QList<std::function<void(int, int)>> m_importDone;
 
+    QString             m_heldByEditor;
     QVector<FileOp>     m_undoOps;        // zuletzt gelöscht = hinten
     QVector<FileOp>     m_redoOps;        // zurückgeholt, kann erneut gelöscht werden
 };

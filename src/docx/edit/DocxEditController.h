@@ -3,6 +3,7 @@
 // Cursor und Selektion als eine Quelle der Wahrheit. Laden asynchron; beim Speichern
 // entsteht das XML auf dem GUI-Thread, der Worker macht Deflate und QSaveFile.
 
+#include "core/OpenDocuments.h"
 #include "core/SpellChecker.h"
 #include <QSet>
 #include <QThreadPool>
@@ -297,6 +298,7 @@ private:
 
     Docx::Document m_doc;
     QString    m_source;
+    mg::OpenDocument m_document{ [this] { return m_modified || m_busy; } };
     QString    m_loadError;
     bool       m_ready = false;
     bool       m_busy = false;

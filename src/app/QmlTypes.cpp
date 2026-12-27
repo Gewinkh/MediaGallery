@@ -5,6 +5,7 @@
 #include "app/PaneHost.h"
 #include "audio/PlayQueue.h"
 #include "core/FileBrowseModel.h"
+#include "core/OpenDocuments.h"
 #include "datev/DatevController.h"
 #include "docx/edit/DocxEditController.h"
 #include "table/TableController.h"
@@ -73,6 +74,7 @@ void registerQmlTypes() {
     qmlRegisterType<mg::datev::DatevController>("MediaGallery", 1, 0, "DatevController");
     qmlRegisterType<mg::table::TableController>("MediaGallery", 1, 0, "TableController");
     qmlRegisterType<PlayQueue>("MediaGallery", 1, 0, "PlayQueue");
+    qmlRegisterType<OpenDocumentHandle>("MediaGallery", 1, 0, "OpenDocument");
 }
 
 }  // namespace mg

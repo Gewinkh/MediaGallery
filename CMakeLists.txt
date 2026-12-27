@@ -222,6 +222,8 @@ add_library(mg_lib STATIC
     src/core/LayoutMotion.h
     src/core/FileBrowseModel.cpp
     src/core/FileBrowseModel.h
+    src/core/OpenDocuments.cpp
+    src/core/OpenDocuments.h
     src/core/FolderImages.cpp
     src/core/FolderImages.h
     src/core/FromChars.h

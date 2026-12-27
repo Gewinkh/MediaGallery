@@ -229,9 +229,18 @@ Why: the contents are written out before the original is deleted, but the final 
 Workaround: eject the stick before you pull it out.
 
 **Undoing a move fails if notes, a backup or a file with that name are in the old folder again.**
-Why: undo never overwrites anything. This happens when a file was still open while it was moved and its notes were
-saved to the old place afterwards.
-Workaround: drag the file back; you are then asked what to do.
+Why: undo never overwrites anything. The step is kept, and older steps are not undone in its place.
+Workaround: move away what is in the way and press `Ctrl+Z` again, or drag the file back; you are then asked what to do.
+
+**A file with unsaved changes in an editor cannot be moved, and its move cannot be undone.**
+Why: the editor would write to the old folder afterwards. This also holds while a save, an export or *Make document
+searchable* is still running for that file, and for a file that *Replace* would remove.
+Workaround: save or close the file, then move it. A file that is fully saved closes by itself.
+
+**Renaming or deleting a file, or renaming its folder, while the file is open in an editor can lose your next changes.**
+Why: the editor keeps the old name. Changes to a Word document can then no longer be saved, a text file reappears under
+its old name, and new notes on a picture are written next to the old name.
+Workaround: close the file before you rename or delete it.
 
 **A folder you have emptied can still hold a `<Folder>.mgstore`.**
 Why: when the last file leaves, only the tags of the files that left go with it. Categories and tags you created there
@@ -346,9 +355,39 @@ fonts of the others may be written twice. The result is always correct.
 Workaround: run *Document ▸ Make document searchable* once. It writes the
 recognised words into the file.
 
+**Opening another file in the same tile, or closing the tile, stops *Make document searchable*.**
+Why: the result belongs to the document it was started for. That file stays as it was. The same holds if the app sees
+that the file was changed, renamed or replaced meanwhile; it then says `changed`.
+Workaround: wait for the message that it is done, or start it again.
+
+**While *Make document searchable* runs, do not change the same file with another program.**
+Why: the app compares only size and times before it writes the result. A change that keeps the size and puts the old
+time back goes unnoticed and is overwritten, and so is a change in the last moment. If the file is moved away, another
+one takes its name and the first one comes back during the run, it can end up with the other one's content.
+Workaround: wait for the message that it is done.
+
+**Pages of a PDF cannot be changed while an old backup lies next to it.**
+Why: after a crash or a failed write, `<name>.pdf.mgorig` holds the pages from before the change; `.mgpages.pdf` and
+`.mgorig.mgedit` hold inserted pages, notes and text. The app cannot know which state you want, so it changes none of
+these files. Notes and text edits still work. It also says so for a PDF whose pages are just being changed in another
+tile.
+Workaround: move these files away to keep the PDF as it is. To get the other state back, copy `<name>.pdf.mgorig` to
+`new.pdf`, `<name>.pdf.mgorig.mgedit` to `new.pdf.mgedit` and `<name>.pdf.mgpages.pdf` to `new.pdf.mgpages.pdf`, then
+open `new.pdf`.
+
+**Notes made after the disk became full can still be lost.**
+Why: when the PDF is closed, there is no room for them either. The PDF and its backup stay, and the app says so.
+Workaround: free some space before you close the PDF.
+
+**Making a document searchable writes the file anew.**
+Why: the result replaces the original in one step. Special permissions and tags your file manager stores with the file
+(KDE) are lost, a symbolic link becomes a normal file. With a very long file name (about 210 letters or more) it
+fails; the original stays as it was.
+Workaround: run it on a copy if these matter to you.
+
 **Making a document searchable takes about one second per page.**
 Why: text recognition is slow, and running pages in parallel was hardly faster
-(+10 %) but nearly doubled memory. It shows progress and can be cancelled.
+(+10 %) but nearly doubled memory. It shows progress; closing the file cancels it.
 
 **The recognised text layer holds Latin script only.**
 Why: Arabic, Japanese or Cyrillic would need a special embedded font. Such words

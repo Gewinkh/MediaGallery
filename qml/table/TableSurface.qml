@@ -38,6 +38,8 @@ Item {
         groupDigits: App.tableGroupDigits
     }
 
+    //  Das offene Eingabefeld kennt der Controller noch nicht.
+    OpenDocument { path: root.source; pending: tabelle.bearbeitet }
     //  Ein offenes Eingabefeld zaehlt mit - sonst ginge der letzte Wert verloren.
     function uebernehme() { tabelle.uebernehme() }
     function release() { tabelle.uebernehme(); ctl.flush() }

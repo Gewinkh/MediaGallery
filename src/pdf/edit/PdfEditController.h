@@ -21,6 +21,7 @@
 #include <atomic>
 #include <memory>
 
+#include "core/OpenDocuments.h"
 #include "pdf/edit/PdfEditModel.h"
 #include "pdf/edit/PdfEditTypes.h"
 #include "pdf/edit/PdfTextLayout.h"     // mg::PdfGlyph (Caret-Layout der Seite)
@@ -257,13 +258,14 @@ public:
     Q_PROPERTY(bool alreadySearchable READ alreadySearchable NOTIFY alreadySearchableChanged)
 
     bool ocrAvailable() const;
-    bool searchableBusy() const { return m_searchableBusy; }
+    bool searchableBusy() const { return m_searchableRun != nullptr; }
     bool alreadySearchable() const { return m_alreadySearchable; }
     // Ein zweiter Aufruf waehrend des Laufs tut nichts.
     Q_INVOKABLE void makeSearchable();
     Q_INVOKABLE void cancelSearchable();
-    // Intern (Kommando redo/undo) - nicht aus QML rufen.
-    void applyPlan(const QVector<PdfPlanPage>& plan);
+    // Intern (Kommando redo/undo) - nicht aus QML rufen. false = nicht geschrieben, der Plan bleibt der alte.
+    bool applyPlan(const QVector<PdfPlanPage>& plan);
+    struct TextRun;
 
     // Kopieren/Ausschneiden/Loeschen wirken auf die ganze Auswahl, jeweils EIN Undo-Schritt.
     Q_INVOKABLE void copySelected();
@@ -373,9 +375,10 @@ public:
     void exportTaskFinished(bool ok, const QString& target,
                             const QString& error, int generation);
     void exportTaskProgress(int done, int total, int generation);
-    void searchableTaskProgress(int done, int total, int generation);
+    struct SearchableRun;
+    void searchableTaskProgress(int done, int total, const std::shared_ptr<SearchableRun>& run);
     void searchableTaskFinished(bool ok, int pages, int words, int skipped,
-                                const QString& error, int generation);
+                                const QString& error, const std::shared_ptr<SearchableRun>& run);
     // Bei Misserfolg startet intern der Raster-Export mit gleicher Generation.
     void contentEditTaskFinished(bool ok, const QString& target, int generation);
     // Schwaerzung liess sich nicht aus dem Stream entfernen - der Export ging den
@@ -423,6 +426,9 @@ signals:
     // Getrennt von documentRewritten: ein Neubau der Textebene aendert die Struktur
     // nicht und darf die Vorschauen nicht bei jedem Tippen verwerfen.
     void pageStructureChanged();
+    // Je gescheitertem Schreiben genau einmal: "page", "undo" (zurueckgestellt), "text" (vorgemerkt), "held" (geladener
+    // Plan nicht anwendbar), "leftover" (alte Sicherung daneben), "kept"/"keptnotes" (beim Schliessen; ohne neue Notizen).
+    void fileNotice(const QString& reason);
     void alreadySearchableChanged();
     void boxCountChanged();
     void caretChanged();
@@ -491,6 +497,7 @@ private:
     bool importChanged(const PdfEditBox& b) const;
     QString formOriginalValue(const QString& name, bool* found, bool* readOnly) const;
     void setFormDirty(bool v);
+    bool unwritten() const;
 
     // Arbeitsdatei mit angewendeten Textebenen-Ops (pristine + Wiedergabe).
     static QString textWorkPath(const QString& pdfPath);
@@ -502,6 +509,9 @@ private:
     void scheduleTextRebuild();
     void startTextRebuild();
     void afterTextRebuild();
+    void rejectTextOp(const QString& err);
+    void dropLostTextWork();
+    void finishTextNow();
     void resetTextState();
     void commitPendingTextOp();
     void beginTextOp(const PdfTextOp& op);
@@ -543,7 +553,38 @@ private:
     QVector<mg::PdfTextEdit> redactionEdits() const;
     // Der geometrische Weg braucht keinen erkannten Originaltext.
     QVector<mg::PdfRedactArea> redactionAreas() const;
-    void bakeWorking();                 // Arbeitsdatei aus (pristine + Plan) schreiben
+    bool bakeWorking();                 // Arbeitsdatei aus (pristine + Plan) schreiben
+    bool changePages(const QVector<PdfPlanPage>& next, int focus);
+    bool undoStep();
+    void notifyUnwritten(const QString& what);
+    void checkLeftover();
+    void resetFileState();
+    bool fileUnchanged() const;
+    bool textIsInFile() const;
+    bool fileIsSettled() const;         // steht alles in der PDF, was dort stehen soll?
+    bool openUndoIsNext() const;
+    bool mayRetry() const;
+    bool writeRecovery();
+    // document + ".mgedit"; plan leer = keine offene Seitenfolge.
+    bool writeSidecar(const QString& document, const QVector<PdfPlanPage>& plan);
+
+    // Was die PDF auf der Platte wirklich traegt; geaendert nur nach geprueftem Schreiben.
+    struct FileState {
+        QVector<PdfPlanPage> plan;
+        QVector<PdfTextOp>   ops;
+        QByteArray           hash;
+        bool                 ours = false;      // zuletzt von einer Seitenoperation geschrieben
+    };
+    FileState m_file;
+    bool      m_ownBackup = false;      // .mgorig stammt aus dieser Sitzung
+    bool      m_ownAssets = false;      // .mgpages.pdf ebenso, oder ein geladener Plan braucht sie
+    QString   m_lock;                   // Grund, aus dem Seitenoperationen gesperrt sind
+    QVector<PdfPlanPage> m_heldPlan;    // geladen, aber nicht in die PDF geschrieben
+    const QUndoCommand*  m_openUndo = nullptr;  // Undo, das nicht geschrieben werden konnte
+    bool      m_planFailed = false;
+    bool      m_planOnly   = false;     // Plan setzen, ohne zu schreiben
+    bool      m_closing    = false;
+
     // Kern von bakeWorking ohne dessen Zielwahl - auch das ausgefuellte Formular
     // geht diesen Weg, damit die Kopie die angezeigte Seitenfolge traegt.
     bool assemblePlanTo(const QString& targetPath, const QString& sourceOverride,
@@ -561,10 +602,9 @@ private:
     // pristine Seite -> key = src, neue Seiten -> laufende Keys.
     void assignPlanKeys();
 
-    bool m_searchableBusy = false;
     bool m_alreadySearchable = false;
-    int  m_searchableGen  = 0;
-    std::shared_ptr<std::atomic<bool>> m_searchableCancel;
+    std::shared_ptr<SearchableRun> m_searchableRun;     // leer = kein Lauf fuer das offene Dokument
+    void dropSearchableRun();
 
     // Beim Schliessen: die Operationen stehen schon in der PDF, der Plan wird
     // verbraucht. Danach kann beim naechsten Oeffnen kein Plan zweimal wirken.
@@ -641,6 +681,7 @@ private:
     int                m_textOpsGen    = 0;
     int                m_exportPending = 0;      // 0 kein, 1 Raster, 2 verlustfrei
     QTimer             m_textFlush;     // Entprellung des Neubaus
+    std::shared_ptr<TextRun> m_textRun; // zuletzt gestarteter Neubau
 
     // page ist der QUELLseitenindex; formFields() bildet ueber den Seiten-Key auf
     // die Ansichts-Seite ab, damit umsortierte Seiten stimmen.
@@ -654,6 +695,8 @@ private:
     QVariantList formFieldList(int nurSeite) const;
     // Nur Abweichungen vom Original; ein zurueckgesetztes Feld verschwindet wieder.
     QHash<QString, QString>   m_formEdits;
+    QHash<QString, QString>   m_formStored;     // Stand in der Beidatei
+    mg::OpenDocument          m_document{ [this] { return unwritten(); } };
     bool m_formDirty    = false;
     int  m_formValueRev = 0;            // Wertänderungs-Zähler (s. Q_PROPERTY)
     // Leer = kein Zwischenschritt noetig.

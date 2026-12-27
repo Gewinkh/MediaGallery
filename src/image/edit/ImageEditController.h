@@ -16,6 +16,7 @@
 #include <atomic>
 #include <memory>
 
+#include "core/OpenDocuments.h"
 #include "image/edit/ImageEditModel.h"
 #include "image/edit/ImageEditTypes.h"
 
@@ -191,6 +192,9 @@ private:
     void finishTextSession();
     void finishOpenSessions() { finishGeometrySession(); finishTextSession(); }
     void finishDrawSession();
+    bool unwritten() const {
+        return m_busy || dirty() || m_textEditId >= 0 || m_geoEditId >= 0 || m_drawId >= 0;
+    }
     void setAnnField(int id, ImageAnnField f, const QVariant& v);
     void mirrorToTemplate(ImageAnnField f, const QVariant& v, bool textKind);
     ImageAnnotation seededText() const;   // Text-Vorlage anwenden (ohne Text)
@@ -209,6 +213,7 @@ private:
     QUndoStack     m_stack;
 
     QString m_docPath;                  // lokaler Pfad des aktiven Bildes
+    mg::OpenDocument m_document{ [this] { return unwritten(); } };
     int     m_imgW = 0;
     int     m_imgH = 0;
     bool    m_editMode  = false;

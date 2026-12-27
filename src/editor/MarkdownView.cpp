@@ -2,6 +2,7 @@
 
 #include "core/AppSettings.h"
 #include "core/LayoutMotion.h"
+#include "core/OpenDocuments.h"
 #include "core/PathUtils.h"
 #include "core/Strings.h"
 #include "core/TextEncoding.h"
@@ -164,7 +165,7 @@ public:
     AufgabeSchreiben(QObject* owner, QString path, int zeile, QString soll, qsizetype stelle, char neu,
                      std::function<void(bool)> back)
         : m_owner(owner), m_path(std::move(path)), m_zeile(zeile), m_soll(std::move(soll)), m_stelle(stelle),
-          m_zeichen(neu), m_back(std::move(back)) {
+          m_zeichen(neu), m_back(std::move(back)), m_writing(mg::OpenDocument::writing(m_path)) {
         setAutoDelete(true);
     }
 
@@ -208,6 +209,7 @@ private:
     qsizetype m_stelle;
     char m_zeichen;
     std::function<void(bool)> m_back;
+    std::shared_ptr<void> m_writing;
 };
 
 }  // namespace

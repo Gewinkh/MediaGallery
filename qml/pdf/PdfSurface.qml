@@ -602,6 +602,12 @@ Item {
                 msg += App.uiText(App.language, "PdfSearchableSkippedNote").arg(skipped)
             root._toast(msg)
         }
+        function onFileNotice(reason) {
+            var keys = { page: "PdfFilePageFailed", undo: "PdfFileUndoFailed", text: "PdfFileTextFailed",
+                         held: "PdfFilePlanHeld", leftover: "PdfFileLeftover",
+                         kept: "PdfFileKept", keptnotes: "PdfFileKeptNotes" }
+            root._toast(App.uiText(App.language, keys[reason]))
+        }
         function onExportFinished(ok, targetPath, errorText) {
             if (ok)
                 root._toast(App.uiText(App.language, "PdfEditExportDoneToast").arg(targetPath))
@@ -3112,6 +3118,7 @@ Item {
         function onPagesInserted(count, errorText) {
             root._toast(count > 0
                         ? App.uiText(App.language, "PdfPagesInsertedToast").arg(count)
+                        : errorText === "leftover" ? App.uiText(App.language, "PdfFileLeftover")
                         : App.uiText(App.language, "PdfPagesInsertFailedToast"))
         }
     }

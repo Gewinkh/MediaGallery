@@ -2,6 +2,7 @@
 //  TableController - der Zustand EINER geoeffneten Tabellendatei (CSV/TSV).
 //  Je Kachel eine Instanz, damit zwei Haelften verschiedene Dateien zeigen.
 //  Anzeigen, Suchen, Filtern, Sortieren, Bearbeiten und Zurueckschreiben.
+#include "core/OpenDocuments.h"
 #include "core/PdfVorschau.h"
 #include "table/DelimitedText.h"
 #include "table/TableFilter.h"
@@ -416,6 +417,7 @@ private:
     void speicherErgebnis(const std::shared_ptr<SpeicherErgebnis>& e);
 
     QString m_source;
+    mg::OpenDocument m_document{ [this] { return modified() || m_speichert; } };
     QString m_fehler;
     bool    m_busy = false;
     QList<Bereich> m_bereiche;

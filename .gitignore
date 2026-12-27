@@ -28,6 +28,7 @@ Structure.md
 config.md
 Authorization.txt
 tmp.txt
+/tmp/
 *.o
 *.obj
 moc_*.cpp

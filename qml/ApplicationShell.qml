@@ -667,6 +667,7 @@ ApplicationWindow {
     property int    _dropOk: 0
     property int    _dropFail: 0
     property string _dropLast: ""
+    property var    _dropHeld: []          // im Editor noch ungespeichert, deshalb nicht bewegt
 
     function _dropIntoFolder(path, destFolder) {
         shell._dropPathsIntoFolder([path], destFolder)
@@ -680,6 +681,7 @@ ApplicationWindow {
         shell._dropOk    = 0
         shell._dropFail  = 0
         shell._dropLast  = ""
+        shell._dropHeld  = []
         shell._dropNext()
     }
     function _dropNext() {
@@ -706,8 +708,10 @@ ApplicationWindow {
         shell._reportDropBatch(move)
     }
     function _noteTransfer(result, path) {
-        if (result === 0) { shell._dropOk++; shell._dropLast = String(path).split("/").pop() }
-        else              { shell._dropFail++ }
+        const name = String(path).split("/").pop()
+        if (result === 0)      { shell._dropOk++; shell._dropLast = name }
+        else if (result === 4) shell._dropHeld.push(name)
+        else                   shell._dropFail++
     }
     function _reportDropBatch(move) {
         if (shell._dropOk === 1 && shell._dropFail === 0)
@@ -719,8 +723,12 @@ ApplicationWindow {
                                      .replace("%1", shell._dropOk)
         else if (shell._dropFail > 0)
             shell.statusText = App.uiText(App.language, "DropFailed") + shell._dropLast
-        else
+        else if (shell._dropHeld.length === 0)
             return
+        if (shell._dropHeld.length > 0) {
+            const gehalten = App.uiText(App.language, "FileHeldByEditor").arg(shell._dropHeld.join(", "))
+            shell.statusText = shell._dropOk + shell._dropFail > 0 ? shell.statusText + "\n" + gehalten : gehalten
+        }
         statusClearTimer.restart()
     }
 

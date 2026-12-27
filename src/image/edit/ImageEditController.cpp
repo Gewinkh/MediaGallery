@@ -346,6 +346,7 @@ void ImageEditController::setDocument(const QString& pathOrUrl) {
         saveOverlay();
 
     m_docPath = local;
+    m_document.setPath(local);
     setSelectedId(-1);
     setTool(Select);
     if (m_recording) { m_recording = false; emit recordingChanged(); }
@@ -373,6 +374,7 @@ void ImageEditController::releaseDocument() {
     if (!m_stack.isClean())
         saveOverlay();
     m_docPath.clear();
+    m_document.setPath({});
     setSelectedId(-1);
     setTool(Select);
     m_stack.clear();

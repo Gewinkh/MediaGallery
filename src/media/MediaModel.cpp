@@ -4,6 +4,7 @@
 #include "media/FileGroup.h"
 
 #include "core/EditSidecar.h"
+#include "core/OpenDocuments.h"
 #include "core/AppSettings.h"
 #include "tags/JsonStorage.h"
 #include "core/Strings.h"
@@ -2039,8 +2040,20 @@ QStringList MediaModel::transferUnits(const QStringList& paths) const {
     return mg::filegroup::withoutCompanions(paths);
 }
 
+bool MediaModel::releaseEditors(const QString& filePath) {
+    if (mg::OpenDocument::letGo(QStringList{ filePath } + mg::filegroup::companions(filePath))) return true;
+    m_heldByEditor = QFileInfo(filePath).fileName();
+    return false;
+}
+
 int MediaModel::transferToFolder(const QString& filePath, const QString& destFolder,
                                  bool move, int collision) {
+    return startTransfer(filePath, destFolder, move, collision, false);
+}
+
+int MediaModel::startTransfer(const QString& filePath, const QString& destFolder,
+                              bool move, int collision, bool redo) {
+    m_heldByEditor.clear();
     if (!isFileRow(rowForPath(filePath))) return 2;     // fremde Datei / Ordner
     const QFileInfo src(filePath);
     if (!src.exists() || !QFileInfo(destFolder).isDir()) return 2;
@@ -2056,6 +2069,9 @@ int MediaModel::transferToFolder(const QString& filePath, const QString& destFol
         if (collision == 2) target = freeTargetPath(destFolder, name, m_transferTargets);
         else if (unterwegs) return 2;
     }
+    const bool replace = collision == 1;
+    // Auch die zu ersetzende: ihr Editor schriebe sonst über die neue.
+    if ((move && !releaseEditors(filePath)) || (replace && !releaseEditors(target))) return 4;
 
     FileOp op;
     op.kind    = move ? FileOp::Kind::Move : FileOp::Kind::Delete;
@@ -2068,7 +2084,7 @@ int MediaModel::transferToFolder(const QString& filePath, const QString& destFol
         op.categoryNames = m_tagManager.categoriesForFile(name);
 
     const QString ziel = mg::normalizedFolder(destFolder);
-    const auto gruppe = std::make_shared<mg::filegroup::Transfer>(filePath, target, collision == 1);
+    const auto gruppe = std::make_shared<mg::filegroup::Transfer>(filePath, target, replace);
     if (move) {
         using Result = mg::filegroup::Transfer::Result;
         ++m_suppressWatch;
@@ -2080,7 +2096,7 @@ int MediaModel::transferToFolder(const QString& filePath, const QString& destFol
     // Kopie oder anderes Dateisystem: das dauert so lange, wie die Platte braucht (500 MB auf einen Stick
     // rund 17 s), und stand vorher im GUI-Faden.
     ensureTransferPool();
-    m_transferTargets.insert(target, PendingTransfer{ op, move, ziel, false, gruppe });
+    m_transferTargets.insert(target, PendingTransfer{ op, move, ziel, false, gruppe, replace, redo, 0, m_folder });
     m_transferPool->start(QRunnable::create(
         [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, gruppe, target, move]() {
             // Beim Beenden: eine Kopie läuft zu Ende, eine Verschiebung bliebe ohne Tags doppelt liegen.
@@ -2122,9 +2138,13 @@ void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder) {
 
 void MediaModel::finishTransfer(const QString& target, bool ok) {
     PendingTransfer lauf = m_transferTargets.take(target);
-    if (lauf.undo) { finishUndo(lauf.op, lauf.destFolder, ok); return; }
+    m_heldByEditor.clear();
+    if (lauf.undo) { finishUndo(lauf, ok); return; }
     FileOp& op = lauf.op;
     const bool move = lauf.move;
+    // Die Kopie lief womöglich Sekunden; inzwischen kann jemand eine der beiden Dateien bearbeiten.
+    const bool held = ok && move && (!releaseEditors(op.path) || (lauf.replace && !releaseEditors(op.movedTo)));
+    if (held) { lauf.gruppe->rollback(); ok = false; }
     if (ok && move) {
         ++m_suppressWatch;
         ok = lauf.gruppe->removeSources();
@@ -2140,7 +2160,12 @@ void MediaModel::finishTransfer(const QString& target, bool ok) {
         }
         bookTransfer(op, move, lauf.destFolder);
     }
-    emit transferFinished(op.path, op.movedTo, move, ok ? 0 : 2);
+    if (lauf.redo && !ok) {
+        if (held && m_folder == lauf.openFolder) m_redoOps.push_back(op);
+        emit undoFinished(op.path, false);
+        emit fileHistoryChanged();
+    }
+    emit transferFinished(op.path, op.movedTo, move, ok ? 0 : held ? 4 : 2);
 }
 
 void MediaModel::importFiles(const QStringList& sources, const QString& folder,
@@ -2379,14 +2404,16 @@ bool MediaModel::deleteItem(const QString& filePath) {
 
 // Scheitert der Rueckweg, bleibt alles wie es ist.
 int MediaModel::undoMove(const FileOp& op) {
-    if (op.movedTo.isEmpty() || !QFileInfo::exists(op.movedTo)) return 2;
-    if (mg::filegroup::occupied(op.path) || m_transferTargets.contains(op.path)) return 2;
+    if (op.movedTo.isEmpty() || !QFileInfo::exists(op.movedTo)
+        || !QFileInfo(QFileInfo(op.path).absolutePath()).isDir()) return 2;
+    if (mg::filegroup::occupied(op.path) || m_transferTargets.contains(op.path)) return 4;
+    if (!releaseEditors(op.movedTo)) return 4;
 
     using Result = mg::filegroup::Transfer::Result;
     ++m_suppressWatch;
     const Result r = mg::filegroup::Transfer(op.movedTo, op.path, false).rename();
     --m_suppressWatch;
-    if (r == Result::Failed) return 2;
+    if (r == Result::Failed) return 4;
     if (r == Result::NotRenamable) { startUndoCopy(op, op.movedTo); return 3; }
     bookUndo(op);
     return 0;
@@ -2433,17 +2460,15 @@ void MediaModel::startUndoCopy(const FileOp& op, const QString& from) {
                                                     { op.sidecarTrashPath, op.sidecarPath },
                                                     { op.bakTrashPath, op.bakPath } };
     ensureTransferPool();
-    m_transferTargets.insert(op.path, PendingTransfer{ op, true, m_folder, true, {} });
+    std::shared_ptr<mg::filegroup::Transfer> gruppe;
+    if (op.kind == FileOp::Kind::Move)
+        gruppe = std::make_shared<mg::filegroup::Transfer>(from, op.path, false);
+    PendingTransfer lauf{ op, true, m_folder, true, gruppe };
+    lauf.stackPos = m_undoOps.size();
+    m_transferTargets.insert(op.path, lauf);
     m_transferPool->start(QRunnable::create(
-        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, paare, from, target = op.path,
-         verschoben = op.kind == FileOp::Kind::Move]() {
-            bool ok = false;
-            if (verschoben) {
-                mg::filegroup::Transfer gruppe(from, target, false);
-                ok = gruppe.copy(cancel.get()) && gruppe.removeSources();
-            } else {
-                ok = moveAcross(paare, *cancel);
-            }
+        [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, paare, gruppe, target = op.path]() {
+            const bool ok = gruppe ? gruppe->copy(cancel.get()) : moveAcross(paare, *cancel);
             MediaModel* o = owner.data();
             if (!o || cancel->load(std::memory_order_relaxed)) return;
             QMetaObject::invokeMethod(o, [o, target, ok]() {
@@ -2452,14 +2477,23 @@ void MediaModel::startUndoCopy(const FileOp& op, const QString& from) {
         }));
 }
 
-void MediaModel::finishUndo(const FileOp& op, const QString& openFolder, bool ok) {
+void MediaModel::finishUndo(const PendingTransfer& lauf, bool ok) {
+    const FileOp& op = lauf.op;
+    if (ok && lauf.gruppe) {
+        ++m_suppressWatch;
+        ok = releaseEditors(op.movedTo) && lauf.gruppe->removeSources();
+        if (!ok) lauf.gruppe->rollback();
+        --m_suppressWatch;
+    }
     if (ok) {
         bookUndo(op);
         // Der Nachleser kann die Datei schon gebracht haben, ein laufendes Fuellen liest sie selbst.
         if (rowForPath(op.path) < 0 && !m_fillTimer.isActive() && !hasMoreToFill())
             appendRowFor(op.path);
         // Der Stapel gehoert zum Ordner, der beim Start offen war.
-        if (m_folder == openFolder) m_redoOps.push_back(op);
+        if (m_folder == lauf.destFolder) m_redoOps.push_back(op);
+    } else if (lauf.gruppe && m_folder == lauf.destFolder && QFileInfo::exists(op.movedTo)) {
+        m_undoOps.insert(qMin(lauf.stackPos, m_undoOps.size()), op);
     }
     emit undoFinished(op.path, ok);
     emit fileHistoryChanged();
@@ -2535,6 +2569,7 @@ bool MediaModel::restoreFolder(const FileOp& op, bool reloadNow) {
 }
 
 bool MediaModel::undoFileOp() {
+    m_heldByEditor.clear();
     while (!m_undoOps.isEmpty()) {
         // Alle Eintraege einer Gruppe liegen im Stapel nebeneinander und gehen zusammen.
         const int grp = m_undoOps.last().group;
@@ -2557,6 +2592,8 @@ bool MediaModel::undoFileOp() {
                 const int r = (op.kind == FileOp::Kind::Move) ? undoMove(op)
                             : isFolder ? (restoreFolder(op, /*reloadNow=*/false) ? 0 : 2)
                             : restoreFile(op);   // Companion nutzt denselben Rückweg
+                // Verschiebungen stehen immer allein im Stapel, die Gruppe ist hier also genau dieser Schritt.
+                if (r == 4) { m_undoOps.append(op); return false; }
                 // Nicht zurueckholbar: Eintrag verwerfen und weitermachen statt haengen bleiben.
                 if (r == 2) continue;
                 // Eine laufende Kopie kommt erst mit ihrem Ende auf den Redo-Stapel.
@@ -2576,6 +2613,7 @@ bool MediaModel::undoFileOp() {
 }
 
 bool MediaModel::redoFileOp() {
+    m_heldByEditor.clear();
     while (!m_redoOps.isEmpty()) {
         // Eine Gruppe geht auch vorwaerts als ein Schritt - sonst braeuchte es N-mal Strg+Y.
         const int grp = m_redoOps.last().group;
@@ -2627,7 +2665,8 @@ bool MediaModel::redoFileOp() {
         if (op.kind == FileOp::Kind::Move) {
             // Ueber denselben Weg wie beim ersten Mal, damit die Metadaten mitwandern.
             const QString destFolder = QFileInfo(op.movedTo).absolutePath();
-            const int r = transferToFolder(op.path, destFolder, /*move=*/true, /*collision=*/2);
+            const int r = startTransfer(op.path, destFolder, /*move=*/true, /*collision=*/2, /*redo=*/true);
+            if (r == 4) { m_redoOps.push_back(op); return false; }
             ok = (r == 0 || r == 3);                              // 3: die Kopie läuft und verbucht sich selbst
             if (ok) { emit fileHistoryChanged(); return true; }   // legt selbst ab
         } else {

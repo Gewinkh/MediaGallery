@@ -267,6 +267,21 @@ FocusScope {
         return (surface.item && surface.item.exportPdf !== undefined) ? surface.item : null
     }
 
+    //  Vor dem Verschieben der Datei geht die Kachel zu; offen schriebe sie spaeter an den alten Ort. Video und Audio
+    //  schreiben nie und duerfen weiterlaufen.
+    OpenDocument {
+        id: offen
+        path: root._loaded && root.type !== 1 && root.type !== 2 ? root.path : ""
+        onCloseRequested: root._loslassen()
+    }
+    function _loslassen() {
+        root.releaseCurrent()
+        for (const flaeche of [surface.item, rohtext.item])
+            if (flaeche && flaeche.hasOwnProperty("source")) flaeche.source = ""
+        offen.path = ""
+        root.backRequested()
+    }
+
     function releaseCurrent() {
         if (surface.item && surface.item.release)
             surface.item.release()

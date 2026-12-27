@@ -256,6 +256,7 @@ void TableController::setSource(const QString& pathOrUrl) {
     ++m_vorschauGen;
     m_vorschau.leere();
     m_source = pfad;
+    m_document.setPath(pfad);
     emit sourceChanged();
     neuLesen();
 }

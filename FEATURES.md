@@ -52,7 +52,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - **Select like in a file manager**: `Ctrl`+click, `Shift`+click, drag a rectangle over empty space, `Ctrl+A` for everything the filter shows, `Esc` to clear
 - Everything then works on the whole selection: dragging, tagging from the right-click menu, and deleting - which is one undo step
 - **Copy and paste** with `Ctrl+C` / `Ctrl+V`, also between the app and your file manager
-- **Drag files onto a folder tile, a bookmark or the other half of the window** to move them there (or copy - *Settings ▸ General*). Tags, category, date, your notes and the backup copy (`.bak`) move along; a copy takes notes and backup too. If the name is taken - also by notes or a backup left there without their file - you are asked: replace, rename or cancel. *Replace* removes the old file with its notes and backup, and only once the new one is safely in place; if anything fails, both folders stay as they were. `Ctrl+Z` undoes it. A copy, a move to another drive and undoing such a move run in the background, the window stays usable
+- **Drag files onto a folder tile, a bookmark or the other half of the window** to move them there (or copy - *Settings ▸ General*). Tags, category, date, your notes and the backup copy (`.bak`) move along; a copy takes notes and backup too. If the name is taken - also by notes or a backup left there without their file - you are asked: replace, rename or cancel. *Replace* removes the old file with its notes and backup, and only once the new one is safely in place; if anything fails, both folders stay as they were. `Ctrl+Z` undoes it. If the file is open in an editor, its tile closes first; with unsaved changes it is not moved and you are told which file it is. A copy, a move to another drive and undoing such a move run in the background, the window stays usable
 - While you drag, a bar with your bookmarks and the folders currently in the gallery appears at the bottom, and the pointer at the top or bottom edge scrolls, faster the closer it is to the edge and equally fast on every screen
 - **Drag files out** into other programs - always as a copy
 - **Drop files from outside** into the folder under the pointer
@@ -269,7 +269,7 @@ pages change the PDF directly. `Ctrl+Z` undoes them while the file is open.
 - **Fill in forms**: text fields, check boxes, radio buttons and lists; values are saved into a new copy
 - **Annotations from other programs** become editable notes
 - **Signatures and stamps**: place a PNG or JPEG; it always keeps its proportions
-- **Pages**: insert blank pages, insert pages from another PDF, rotate, remove, reorder by dragging thumbnails
+- **Pages**: insert blank pages, insert pages from another PDF, rotate, remove, reorder by dragging thumbnails; if a change cannot be written, the PDF stays as it was and a backup is kept
 - **Export**: lossless where possible (the original page content stays unchanged), otherwise as images - a setting. You are told when the image route is taken
 - **Tracked changes**: with *Record* on, new and deleted annotations count as changes you can accept or reject, one by one or all at once. An export shows a note waiting to be deleted with a thin, see-through red frame and a line through it, so what lies underneath stays readable
 - The formatting panel sits on the right or as a ribbon at the top

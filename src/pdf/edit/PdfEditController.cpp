@@ -41,10 +41,121 @@
 #include <QSet>
 #include <QRunnable>
 #include <QTemporaryFile>
+#include <QDateTime>
+#include <QUuid>
+#include <QCryptographicHash>
+#include <QSemaphore>
 #include <QMetaObject>
 #include <QCoreApplication>
 #include <QtMath>
+#include <filesystem>
 #include <utility>
+
+// Ein Lauf gehoert der Datei, fuer die er gestartet wurde; was gerade offen ist, sagt darueber nichts. Alle Wege
+// halten denselben Lauf, und der letzte raeumt die Zwischendatei weg - auch wenn die Rueckmeldung nie ankommt.
+struct PdfEditController::SearchableRun {
+    // Pfad allein genuegt nicht: unter demselben Namen kann inzwischen etwas anderes liegen.
+    struct Stand {
+        qint64    bytes = -1;
+        QDateTime geaendert, angelegt;
+        bool operator==(const Stand&) const = default;
+    };
+    static Stand standVon(const QString& p) {
+        const QFileInfo fi(p);
+        if (!fi.isFile()) return {};
+        return { fi.size(), fi.lastModified(), fi.birthTime() };
+    }
+
+    explicit SearchableRun(const QString& pdf)
+        : path(pdf)
+        // Eigener Name je Lauf: zwei Kacheln oder ein verworfener Lauf griffen sonst nach derselben Datei.
+        , tmp(pdf + QStringLiteral(".mgocr-") + QUuid::createUuid().toString(QUuid::Id128) + QStringLiteral(".tmp"))
+        , stand(standVon(pdf)) {}
+    ~SearchableRun() { QFile::remove(tmp); }
+    Q_DISABLE_COPY_MOVE(SearchableRun)
+
+    bool unchanged() const { return stand.bytes >= 0 && standVon(path) == stand; }
+
+    const QString     path;
+    const QString     tmp;
+    const Stand       stand;
+    std::atomic<bool> cancel{ false };
+};
+
+// Ein Neubau der Textebene, den das Schliessen uebernehmen kann: wer `claimed` zuerst setzt, baut.
+struct PdfEditController::TextRun {
+    std::atomic<bool> claimed{ false };
+    QSemaphore        done;
+    bool              ok = false;       // gueltig nach `done`
+};
+
+namespace {
+
+QByteArray hashOf(const QString& path) {
+    QFile f(path);
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    if (!f.open(QIODevice::ReadOnly) || !h.addData(&f) || f.error() != QFileDevice::NoError)
+        return {};
+    return h.result();
+}
+
+bool sameBytes(const QString& a, const QString& b) {
+    QFile fa(a), fb(b);
+    if (!fa.open(QIODevice::ReadOnly) || !fb.open(QIODevice::ReadOnly) || fa.size() != fb.size())
+        return false;
+    while (!fa.atEnd()) {
+        const QByteArray x = fa.read(1 << 20);
+        if (x.isEmpty() || x != fb.read(1 << 20))
+            return false;
+    }
+    return fa.error() == QFileDevice::NoError && fb.atEnd();
+}
+
+// Legt nur an, ueberschreibt nie; eine unvollstaendige Kopie bleibt nicht liegen.
+bool copyVerified(const QString& from, const QString& to) {
+    if (!QFile::copy(from, to))
+        return false;
+    if (sameBytes(from, to))
+        return true;
+    QFile::remove(to);
+    return false;
+}
+
+// Ersetzt `to` in einem Schritt: bis dahin steht dort unveraendert die alte Datei.
+bool replaceWith(const QString& from, const QString& to) {
+    QFile in(from);
+    QSaveFile out(to);
+    if (!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly))
+        return false;
+    while (!in.atEnd()) {
+        const QByteArray x = in.read(1 << 20);
+        if (x.isEmpty() || out.write(x) != x.size())
+            return false;
+    }
+    return in.error() == QFileDevice::NoError && out.commit();
+}
+
+QVector<PdfPlanPage> identityPlan(int n) {
+    QVector<PdfPlanPage> v(n);
+    for (int i = 0; i < n; ++i)
+        v[i] = PdfPlanPage{ i, 0, 0, i };
+    return v;
+}
+
+bool hasImports(const QVector<PdfPlanPage>& plan) {
+    return std::any_of(plan.cbegin(), plan.cend(), [](const PdfPlanPage& p) { return p.isImported(); });
+}
+
+// Am Schreiben gescheitert, nicht am Text: dann ist die Eingabe gueltig und darf nicht verworfen werden.
+bool isWriteError(const QString& err) {
+    static const QStringList kWrite{
+        QStringLiteral("Ziel nicht schreibbar"), QStringLiteral("Schreibfehler"),
+        QStringLiteral("Commit fehlgeschlagen"), QStringLiteral("Quelle nicht lesbar"),
+        QStringLiteral("rename failed"), QStringLiteral("reflow swap failed") };
+    return kWrite.contains(err);
+}
+
+} // namespace
 
 // Rendert Original + Overlay in ein neues PDF im Worker. Eigene
 // QPdfDocument-Instanz, damit der Render-Mutex der Anzeige unberuehrt bleibt.
@@ -127,13 +238,18 @@ private:
 class PdfTextOpsTask : public QRunnable {
 public:
     PdfTextOpsTask(PdfEditController* owner, QString source, QString target,
-                   QVector<PdfTextOp> ops, int generation)
+                   QVector<PdfTextOp> ops, int generation,
+                   std::shared_ptr<PdfEditController::TextRun> run = {})
         : m_owner(owner), m_source(std::move(source)), m_target(std::move(target))
-        , m_ops(std::move(ops)), m_gen(generation) { setAutoDelete(true); }
+        , m_ops(std::move(ops)), m_gen(generation), m_run(std::move(run)) { setAutoDelete(true); }
 
     void run() override {
+        if (m_run->claimed.exchange(true))
+            return;                                 // das Dokument ging vorher zu
         QString err;
         const bool ok = replay(&err);
+        m_run->ok = ok;
+        m_run->done.release();
         PdfEditController* owner = m_owner;
         const int gen = m_gen;
         const int  caretTo   = m_caretTo;
@@ -144,7 +260,6 @@ public:
         }, Qt::QueuedConnection);
     }
 
-private:
     bool replay(QString* err) {
         const QString part = m_target + QStringLiteral(".part");
         // Ein- und Ausgabe muessen verschiedene Dateien sein - PdfTextEditor liest die
@@ -217,11 +332,13 @@ private:
         return true;
     }
 
+private:
     PdfEditController* m_owner;
     QString            m_source;
     QString            m_target;
     QVector<PdfTextOp> m_ops;
     int                m_gen;
+    std::shared_ptr<PdfEditController::TextRun> m_run;
     int                m_caretTo   = -1;
     int                m_caretPage = -1;
     bool               m_overflow  = false;
@@ -340,15 +457,10 @@ private:
 // als inkrementelles Update.
 class PdfSearchableTask : public QRunnable {
 public:
-    using CancelFlag = std::shared_ptr<std::atomic<bool>>;
+    using Run = std::shared_ptr<PdfEditController::SearchableRun>;
 
-    PdfSearchableTask(PdfEditController* owner, QString sourcePath, QString targetPath,
-                      int generation, CancelFlag cancel)
-        : m_owner(owner)
-        , m_source(std::move(sourcePath))
-        , m_target(std::move(targetPath))
-        , m_gen(generation)
-        , m_cancel(std::move(cancel)) {
+    PdfSearchableTask(PdfEditController* owner, Run run)
+        : m_owner(owner), m_run(std::move(run)) {
         setAutoDelete(true);
     }
 
@@ -358,21 +470,17 @@ public:
         const bool ok = build(&pages, &words, &skipped, &err);
 
         PdfEditController* owner = m_owner;
-        const int gen = m_gen;
-        QMetaObject::invokeMethod(owner, [owner, ok, pages, words, skipped, err, gen] {
-            owner->searchableTaskFinished(ok, pages, words, skipped, err, gen);
+        QMetaObject::invokeMethod(owner, [owner, ok, pages, words, skipped, err, run = m_run] {
+            owner->searchableTaskFinished(ok, pages, words, skipped, err, run);
         }, Qt::QueuedConnection);
     }
 
 private:
-    bool cancelled() const {
-        return m_cancel && m_cancel->load(std::memory_order_relaxed);
-    }
+    bool cancelled() const { return m_run->cancel.load(std::memory_order_relaxed); }
     void report(int done, int total) {
         PdfEditController* owner = m_owner;
-        const int gen = m_gen;
-        QMetaObject::invokeMethod(owner, [owner, done, total, gen] {
-            owner->searchableTaskProgress(done, total, gen);
+        QMetaObject::invokeMethod(owner, [owner, done, total, run = m_run] {
+            owner->searchableTaskProgress(done, total, run);
         }, Qt::QueuedConnection);
     }
 
@@ -382,7 +490,7 @@ private:
         // Eine Instanz fuer den ganzen Lauf. Zwischenzeitliches Neuoeffnen brachte
         // gemessen nichts (198/212/268 MB).
         auto doc = std::make_unique<QPdfDocument>();
-        if (doc->load(m_source) != QPdfDocument::Error::None
+        if (doc->load(m_run->path) != QPdfDocument::Error::None
             || doc->status() != QPdfDocument::Status::Ready) {
             *err = QStringLiteral("load");
             return false;
@@ -434,14 +542,11 @@ private:
             return false;
         }
 
-        return mg::PdfOcrLayer::write(m_source, m_target, perPage, err, skippedOut);
+        return mg::PdfOcrLayer::write(m_run->path, m_run->tmp, perPage, err, skippedOut);
     }
 
     PdfEditController* m_owner;
-    QString            m_source;
-    QString            m_target;
-    int                m_gen;
-    CancelFlag         m_cancel;
+    Run                m_run;
 };
 
 class PdfExportTask : public QRunnable {
@@ -1084,6 +1189,7 @@ PdfEditController::~PdfEditController() {
     // Laufenden Export kooperativ stoppen, bevor der Controller verschwindet.
     if (m_cancel)
         m_cancel->store(true, std::memory_order_relaxed);
+    cancelSearchable();
     m_pool.clear();
     m_pool.waitForDone();
 }
@@ -1245,11 +1351,8 @@ QString PdfEditController::assetPath(const QString& pdfPath) {
 }
 
 QString PdfEditController::pristinePath() const {
-    // Sobald eine Seitenoperation laeuft, liegt die Quelle in der Sicherung .mgorig.
-    const QString bak = backupPath(m_docPath);
-    if (QFile::exists(bak))
-        return bak;
-    return m_docPath;
+    // Nur die Sicherung dieser Sitzung ist die Quelle; eine vorgefundene gehoert zu einem anderen Stand.
+    return m_ownBackup ? backupPath(m_docPath) : m_docPath;
 }
 
 int PdfEditController::takeStructureFocus() {
@@ -1324,10 +1427,11 @@ void PdfEditController::assignPlanKeys() {
 void PdfEditController::setSourcePageCount(int n) {
     if (n < 0) n = 0;
     m_srcPageCount = n;
+    if (!m_ownBackup)
+        m_file.plan = identityPlan(n);
+    const QVector<PdfPlanPage> loaded = m_plan;
     if (m_plan.isEmpty()) {
-        m_plan.resize(n);
-        for (int i = 0; i < n; ++i)
-            m_plan[i] = PdfPlanPage{ i, 0, 0, i };  // Identitäts-Plan
+        m_plan = identityPlan(n);
         m_nextPageKey = n;
     } else {
         // Seiten ausserhalb [0,n) verwerfen - die Datei hat sich hinter unserem Ruecken geaendert.
@@ -1347,10 +1451,24 @@ void PdfEditController::setSourcePageCount(int n) {
         m_plan = v;
         assignPlanKeys();
     }
-    emit planChanged();
+    if (planIsIdentity()) {
+        emit planChanged();
+        return;
+    }
     // Arbeitsdatei erzeugen, damit die Anzeige sie sofort rendern kann.
-    if (!planIsIdentity()) {
-        bakeWorking();
+    const bool written = bakeWorking();
+    if (!written) {
+        // Gezeigt wird, was in der Datei steht; der geladene Plan bleibt fuer das naechste Oeffnen erhalten.
+        m_heldPlan = loaded;
+        m_plan     = identityPlan(n);
+        if (m_lock.isEmpty()) {
+            m_lock = QStringLiteral("held");
+            emit fileNotice(m_lock);
+        }
+    }
+    emit planChanged();
+    if (written) {
+        emit documentRewritten();
         emit pageStructureChanged();
     }
 }
@@ -1396,8 +1514,8 @@ void PdfEditController::addBlankPageAfter(int viewIndex) {
     if (pos > m_plan.size())  pos = m_plan.size();
     QVector<PdfPlanPage> next = m_plan;
     next.insert(pos, PdfPlanPage{ -1, 0, 0, m_nextPageKey++ });
-    m_structureFocus = pos;                     // die NEUE Seite soll man sehen
-    pushCommand(new PdfEditPagePlanCommand(this, m_plan, next));
+    if (!changePages(next, pos))                // die NEUE Seite soll man sehen
+        notifyUnwritten(QStringLiteral("page"));
 }
 
 void PdfEditController::removePage(int viewIndex) {
@@ -1408,8 +1526,8 @@ void PdfEditController::removePage(int viewIndex) {
     QVector<PdfPlanPage> next = m_plan;
     next.removeAt(viewIndex);
     // Nach dem Entfernen rueckt die folgende Seite auf diesen Platz.
-    m_structureFocus = qMin(viewIndex, next.size() - 1);
-    pushCommand(new PdfEditPagePlanCommand(this, m_plan, next));
+    if (!changePages(next, qMin(viewIndex, int(next.size()) - 1)))
+        notifyUnwritten(QStringLiteral("page"));
 }
 
 void PdfEditController::movePage(int from, int to) {
@@ -1421,8 +1539,8 @@ void PdfEditController::movePage(int from, int to) {
         return;
     QVector<PdfPlanPage> next = m_plan;
     next.move(from, to);
-    m_structureFocus = to;                      // die verschobene Seite bleibt im Blick
-    pushCommand(new PdfEditPagePlanCommand(this, m_plan, next));
+    if (!changePages(next, to))                 // die verschobene Seite bleibt im Blick
+        notifyUnwritten(QStringLiteral("page"));
 }
 
 void PdfEditController::rotatePage(int viewIndex, int deltaDeg,
@@ -1452,10 +1570,15 @@ void PdfEditController::rotatePage(int viewIndex, int deltaDeg,
         if (b.page == key)
             affected.append(b.id);
 
+    const QVector<PdfPlanPage> before = m_plan;
+    if (!applyPlan(next)) {
+        notifyUnwritten(QStringLiteral("page"));
+        return;
+    }
     const bool macro = !affected.isEmpty();
     if (macro)
         m_stack.beginMacro(QStringLiteral("rotatePage"));
-    pushCommand(new PdfEditPagePlanCommand(this, m_plan, next));
+    pushCommand(new PdfEditPagePlanCommand(this, before, next));
     if (macro) {
         // Nach jedem Viertel tauschen Breite und Hoehe die Rolle; exakt und damit
         // verlustfrei umkehrbar.
@@ -1527,7 +1650,17 @@ void PdfEditController::insertPagesFrom(const QString& pathOrUrl,
     // Die Begleitdatei ist bewusst append-only: die Plan-Eintraege verweisen ueber
     // feste Indizes hinein, die sich dadurch nie verschieben.
     const QString asset  = assetPath(m_docPath);
-    const int     before = QFile::exists(asset) ? PdfAssembler::probePageCount(asset) : 0;
+    if (m_lock.isEmpty() && !m_ownAssets && QFile::exists(asset))
+        m_lock = QStringLiteral("leftover");
+    if (!m_lock.isEmpty()) {
+        emit pagesInserted(0, m_lock);
+        return;
+    }
+    const int before = QFile::exists(asset) ? PdfAssembler::probePageCount(asset) : 0;
+    if (before < 0) {                           // unlesbar: Anhaengen wuerfe die frueheren Seiten weg
+        emit pagesInserted(0, QStringLiteral("asset"));
+        return;
+    }
 
     QString err;
     {
@@ -1553,6 +1686,7 @@ void PdfEditController::insertPagesFrom(const QString& pathOrUrl,
             emit pagesInserted(0, err.isEmpty() ? QStringLiteral("copy") : err);
             return;
         }
+        m_ownAssets = true;
     }
 
     int pos = afterViewIndex + 1;
@@ -1561,9 +1695,10 @@ void PdfEditController::insertPagesFrom(const QString& pathOrUrl,
     QVector<PdfPlanPage> next = m_plan;
     for (int i = 0; i < want.size(); ++i)
         next.insert(pos + i, PdfPlanPage{ before + i, 1, 0, m_nextPageKey++ });
-    m_structureFocus = pos;                     // die erste eingefügte Seite
-    pushCommand(new PdfEditPagePlanCommand(this, m_plan, next));
-    emit pagesInserted(want.size(), QString());
+    if (changePages(next, pos))                 // die erste eingefügte Seite
+        emit pagesInserted(want.size(), QString());
+    else
+        emit pagesInserted(0, m_lock.isEmpty() ? QStringLiteral("write") : m_lock);
 }
 
 int PdfEditController::probePageCount(const QString& pathOrUrl) const {
@@ -1573,16 +1708,48 @@ int PdfEditController::probePageCount(const QString& pathOrUrl) const {
     return PdfAssembler::probePageCount(p);
 }
 
-void PdfEditController::applyPlan(const QVector<PdfPlanPage>& plan) {
-    m_plan = plan;
+// Erst in die Datei, dann auf den Stapel: scheitert das Schreiben, bleiben Plan, Notizen und die Redo-Schritte.
+bool PdfEditController::changePages(const QVector<PdfPlanPage>& next, int focus) {
+    const QVector<PdfPlanPage> before = m_plan;
+    m_structureFocus = focus;
+    if (!applyPlan(next)) {
+        m_structureFocus = -1;
+        return false;
+    }
+    pushCommand(new PdfEditPagePlanCommand(this, before, next));
+    return true;
+}
+
+void PdfEditController::notifyUnwritten(const QString& what) {
+    emit fileNotice(m_lock.isEmpty() ? what : m_lock);
+}
+
+// Ein Kommando kann nicht ablehnen; undoStep und redo lesen m_planFailed und stellen den Stapel zurueck.
+bool PdfEditController::applyPlan(const QVector<PdfPlanPage>& plan) {
+    if (plan == m_plan)
+        return true;
+    const QVector<PdfPlanPage> before = std::exchange(m_plan, plan);
+    if (m_planOnly)
+        return true;
+    if (!bakeWorking()) {
+        m_plan = before;
+        m_planFailed = true;
+        return false;
+    }
+    m_openUndo = nullptr;
     // Keys werden nicht neu vergeben - nur der Zaehler bleibt oberhalb, damit Redo
     // nach einem Undo keine Kollision erzeugt.
     for (const PdfPlanPage& p : std::as_const(m_plan))
         if (p.key >= m_nextPageKey)
             m_nextPageKey = p.key + 1;
     emit planChanged();
-    bakeWorking();                              // Arbeitsdatei + Reload (beide Modi)
+    if (m_closing)
+        return true;
+    emit documentRewritten();
     emit pageStructureChanged();                // Vorschauleiste neu rendern
+    if (textRebuildNeeded())                    // nach einem gescheiterten Neubau wartet hier noch Text
+        m_textFlush.start();
+    return true;
 }
 
 QVector<PdfEditBox> PdfEditController::exportBoxes() const {
@@ -1617,34 +1784,49 @@ QString PdfEditController::planSourceFile(int doc, bool preferTextWork) const {
     return pristinePath();
 }
 
-void PdfEditController::bakeWorking() {
-    if (m_docPath.isEmpty())
-        return;
+// true heisst: der Plan steht nachweislich in der PDF. Bei false gilt weiter m_file; die alte Datei steht noch da.
+bool PdfEditController::bakeWorking() {
+    if (m_docPath.isEmpty() || !m_lock.isEmpty() || m_srcPageCount <= 0)
+        return false;
 
-    if (planIsIdentity()) {
-        // Kein Plan mehr: die gebackene PDF wird durch die Sicherung ersetzt.
-        const QString bak = backupPath(m_docPath);
-        if (QFile::exists(bak)) {
-            QFile::remove(m_docPath);
-            QFile::copy(bak, m_docPath);
-        }
-        emit documentRewritten();
-        return;
-    }
+    const QString bak = backupPath(m_docPath);
+    const bool toIdentity = planIsIdentity();
+    const bool isPristine = m_file.plan == identityPlan(m_srcPageCount) && m_file.ops.isEmpty();
+    if (toIdentity && isPristine)
+        return true;
 
     // Einmalige Sicherung - Quelle fuer Strg+Z, solange die Datei offen ist.
-    const QString bak = backupPath(m_docPath);
-    if (!QFile::exists(bak) && !QFile::copy(m_docPath, bak))
-        return;                                 // ohne Sicherung nicht schreiben
-
-    // planSourceFile liefert je Eintrag die Quelle: pristine bzw. Textebenen-
-    // Arbeitsdatei oder die Begleitdatei der importierten Seiten.
-    QString err;
-    if (!assemblePlanTo(m_docPath, QString(), &err)) {
-        qWarning("PdfEditController::bakeWorking: %s", qPrintable(err));
-        return;
+    if (!m_ownBackup || !QFile::exists(bak)) {
+        if (!m_ownBackup && QFile::exists(bak)) {
+            m_lock = QStringLiteral("leftover");
+            return false;
+        }
+        if (!isPristine || !copyVerified(m_docPath, bak))
+            return false;                       // ohne Sicherung nicht schreiben
+        m_ownBackup = true;
+        m_file.hash.clear();
     }
-    emit documentRewritten();
+
+    // Einmal bestimmt: der Neubau der Textebene kann die Arbeitsdatei nebenher austauschen.
+    const QString source = planSourceFile(0, true);
+    QString err;
+    if (toIdentity ? !replaceWith(bak, m_docPath) : !assemblePlanTo(m_docPath, source, &err)) {
+        qWarning("PdfEditController::bakeWorking: %s", qPrintable(err));
+        // Noch nie geschrieben: die PDF ist, was eben gesichert wurde. Erst hier, der gute Weg braucht die Summe nicht.
+        if (isPristine && m_file.hash.isEmpty())
+            m_file.hash = hashOf(bak);
+        return false;
+    }
+    if (toIdentity ? !sameBytes(bak, m_docPath)
+                   : PdfAssembler::probePageCount(m_docPath) != m_plan.size()) {
+        m_file = {};                            // ersetzt, aber nicht das Erwartete: nichts mehr daraus folgern
+        return false;
+    }
+    m_file.plan = m_plan;
+    m_file.ops  = (!toIdentity && source == textWorkPath(m_docPath)) ? m_builtOps : QVector<PdfTextOp>();
+    m_file.hash = hashOf(m_docPath);
+    m_file.ours = true;
+    return true;
 }
 
 bool PdfEditController::assemblePlanTo(const QString& targetPath,
@@ -2127,8 +2309,9 @@ void PdfEditController::startTextRebuild() {
     m_buildingOps = ops;
     m_textOpsBusy = true;
     emit textOpsBusyChanged();
+    m_textRun = std::make_shared<TextRun>();
     m_pool.start(new PdfTextOpsTask(this, pristinePath(), textWorkPath(m_docPath),
-                                    ops, ++m_textOpsGen));
+                                    ops, ++m_textOpsGen, m_textRun));
 }
 
 void PdfEditController::textOpsTaskFinished(bool ok, const QString& err, int generation,
@@ -2151,31 +2334,111 @@ void PdfEditController::textOpsTaskFinished(bool ok, const QString& err, int gen
             emit reflowOverflow();
         if (m_pendingCommit)
             commitPendingTextOp();
-    } else {
-        // Nicht schreibbar: die schwebende Op wird verworfen, der Stack kennt sie noch nicht.
-        m_pendingCommit = false;
-        if (m_pendingValid) {
-            setPendingValid(false);
-        } else if (m_textOpsLoaded) {
-            // Defekte Sidecar-Ops verwerfen - der Undo-Stack ist beim Laden leer.
-            m_textOps.clear();
-            m_textOpsLoaded = false;
-        } else if (!m_textOps.isEmpty()) {
-            m_textOps.removeLast();
+    } else if (isWriteError(err)) {
+        // Kein neuer Versuch von selbst: die Eingabe bleibt vorgemerkt bis zum naechsten Schritt oder Schliessen.
+        m_buildingOps.clear();
+        dropLostTextWork();
+        if (m_exportPending != 0) {
+            m_exportPending = 0;
+            emit exportFinished(false, QString(), err);
+        } else {
+            notifyUnwritten(QStringLiteral("text"));
         }
-        emit textOpsChanged();
-        emit textEditFailed(err);
+        return;
+    } else {
+        rejectTextOp(err);
     }
     m_buildingOps.clear();
     afterTextRebuild();
+}
+
+// Die Aenderung selbst geht nicht: die schwebende Op wird verworfen, der Stack kennt sie noch nicht.
+void PdfEditController::rejectTextOp(const QString& err) {
+    m_pendingCommit = false;
+    if (m_pendingValid) {
+        setPendingValid(false);
+    } else if (m_textOpsLoaded) {
+        // Defekte Sidecar-Ops verwerfen - der Undo-Stack ist beim Laden leer.
+        m_textOps.clear();
+        m_textOpsLoaded = false;
+    } else if (!m_textOps.isEmpty()) {
+        m_textOps.removeLast();
+    }
+    emit textOpsChanged();
+    emit textEditFailed(err);
+}
+
+// Der gescheiterte Neubau kann die vorige Arbeitsdatei schon entfernt haben.
+void PdfEditController::dropLostTextWork() {
+    if (m_textWorkValid && !QFile::exists(textWorkPath(m_docPath))) {
+        m_textWorkValid = false;
+        m_builtOps.clear();
+    }
+}
+
+// Beim Schliessen wartet niemand mehr auf den Arbeitsfaden: die letzte Eingabe wird hier zu Ende gebaut.
+void PdfEditController::finishTextNow() {
+    if (m_textOpsBusy && m_textRun) {
+        // Ein laufender Neubau legte seine Datei sonst nach dem Schliessen ab.
+        if (m_textRun->claimed.exchange(true)) {
+            m_textRun->done.acquire();
+            if (m_textRun->ok) {
+                m_builtOps      = m_buildingOps;
+                m_textWorkValid = true;
+                m_textOpsLoaded = false;
+            } else {
+                dropLostTextWork();
+            }
+        }
+        ++m_textOpsGen;
+        m_buildingOps.clear();
+        m_textOpsBusy = false;
+        emit textOpsBusyChanged();
+    }
+    m_exportPending = 0;
+
+    // Steht alles schon in der Beidatei und nichts davon gehoert in die PDF, ist nichts zu bauen.
+    const bool needed = m_pendingValid || !m_stack.isClean() || !planIsIdentity();
+    while (needed && textRebuildNeeded()) {
+        const QVector<PdfTextOp> ops = effectiveTextOps();
+        if (ops.isEmpty()) {
+            m_textWorkValid = false;
+            m_builtOps.clear();
+            break;
+        }
+        QString err;
+        PdfTextOpsTask task(this, pristinePath(), textWorkPath(m_docPath), ops, m_textOpsGen);
+        if (task.replay(&err)) {
+            m_builtOps      = ops;
+            m_textWorkValid = true;
+        } else if (isWriteError(err)) {
+            dropLostTextWork();
+            break;
+        } else {
+            rejectTextOp(err);
+        }
+    }
+    if (m_pendingValid) {
+        const PdfTextOp op = m_pending;
+        setPendingValid(false);
+        pushCommand(new PdfEditTextOpCommand(this, op));
+    }
+    m_pendingCommit = false;
+    m_textFlush.stop();
 }
 
 // Ist die Textebene noch nicht materialisiert, wird der Neubau angestossen und
 // der Export in resumePendingExport fortgesetzt.
 bool PdfEditController::flushTextForExport(int kind) {
     commitPendingTextOp();
-    if (!textRebuildNeeded() && !m_textOpsBusy)
-        return true;
+    if (!textRebuildNeeded() && !m_textOpsBusy) {
+        if (textIsInFile())
+            return true;
+        const bool written = bakeWorking();
+        if (written) emit documentRewritten();
+        else         emit exportFinished(false, QString(), QStringLiteral("write"));
+        return written;
+    }
     m_exportPending = kind;
     startTextRebuild();
     return false;
@@ -2191,10 +2454,11 @@ void PdfEditController::resumePendingExport() {
 }
 
 void PdfEditController::afterTextRebuild() {
-    if (planIsIdentity())
+    // Ohne gemeldete Seitenzahl wartet ein geladener Plan noch; er nimmt den Text dann mit.
+    if (planIsIdentity() || m_srcPageCount <= 0 || bakeWorking())
         emit documentRewritten();
-    else
-        bakeWorking();
+    else if (m_exportPending == 0)              // sonst meldet es der Export
+        notifyUnwritten(QStringLiteral("text"));
     if (m_caretPage >= 0)
         requestCaretLayout(m_caretPage);
     if (textRebuildNeeded())
@@ -2212,13 +2476,7 @@ void PdfEditController::setDocument(const QString& pathOrUrl) {
     finishDrawSession();
     // Auto-Sicherung des vorherigen Dokuments; gepufferte Formularwerte zaehlen dazu,
     // sie stehen noch in keiner PDF.
-    if (!m_docPath.isEmpty()) {
-        commitPendingTextOp();
-        const bool hadPlan = !planIsIdentity();
-        consumePlan();
-        if (hadPlan || !m_stack.isClean() || !m_formEdits.isEmpty())
-            saveOverlay();
-    }
+    consumePlan();
 
     if (!m_docPath.isEmpty()) {
         QFile::remove(previewPath(m_docPath));  // Altlast früherer Fassungen
@@ -2226,6 +2484,7 @@ void PdfEditController::setDocument(const QString& pathOrUrl) {
     }
 
     m_docPath = local;
+    m_document.setPath(local);
     setSelectedId(-1);
     setTool(Select);
     // Der Aufzeichnungs-Schalter gehoert zum Dokument - ohne Zuruecksetzen zeichnete
@@ -2236,15 +2495,18 @@ void PdfEditController::setDocument(const QString& pathOrUrl) {
     m_nextId = 1;
     m_plan.clear();                                 // Seiten-Plan (Aufgabe 3)
     m_srcPageCount = 0;
+    resetFileState();
     resetTextState();
     // Laufendes Lesen wird ueber die Generationszahl verworfen.
     ++m_formReadGen;
     ++m_annotReadGen;                               // laufenden Annotations-Lauf verwerfen
     ++m_layerReadGen;
+    dropSearchableRun();
     setAlreadySearchable(false);
     m_importBaseline.clear();
     m_formFields.clear();
     m_formEdits.clear();
+    m_formStored.clear();
     setFormDirty(false);
     ++m_formValueRev;
     emit formValueRevChanged();
@@ -2252,6 +2514,7 @@ void PdfEditController::setDocument(const QString& pathOrUrl) {
 
     if (!m_docPath.isEmpty()) {
         loadOverlay(m_docPath);                     // lädt auch gepufferte Feldwerte
+        checkLeftover();
         startOpenRead();                            // Felder und Annotationen der pristinen Datei
         // Geladene Textebenen-Ops kommen als Kommandos auf den Stack: anders als Notizen
         // liesse sich eine Textebenen-Aenderung sonst nicht mehr entfernen.
@@ -2292,12 +2555,97 @@ void PdfEditController::resetTextState() {
     emit caretChanged();
 }
 
-// Beim Schliessen ist die Datei fertig - der Plan beschreibt nur noch, wie sie entstand.
+void PdfEditController::resetFileState() {
+    m_file       = {};
+    m_ownBackup  = false;
+    m_ownAssets  = false;
+    m_openUndo   = nullptr;
+    m_planFailed = false;
+    m_lock.clear();
+    m_heldPlan.clear();
+}
+
+// Reste einer abgebrochenen Sitzung. Welcher Stand der gewuenschte ist, weiss nur der Nutzer: Verschiedenes bleibt
+// unangetastet, und solange es daliegt, entsteht keine neue Sicherung und also keine Seitenoperation.
+void PdfEditController::checkLeftover() {
+    const QString bak    = backupPath(m_docPath);
+    const bool hasNotes  = QFile::exists(sidecarPath(bak));
+    const bool hasAssets = QFile::exists(assetPath(m_docPath));
+    if (QFile::exists(bak)) {
+        const bool there = QFile::exists(m_docPath) || copyVerified(bak, m_docPath);
+        if (there && !hasNotes && !hasAssets && sameBytes(bak, m_docPath) && QFile::remove(bak))
+            return;
+    } else if (!hasNotes) {
+        // Ein Plan aus der Beidatei braucht seine eingefuegten Seiten.
+        m_ownAssets = hasAssets && hasImports(m_plan);
+        if (!hasAssets || m_ownAssets)
+            return;
+    }
+    m_lock = QStringLiteral("leftover");
+    emit fileNotice(m_lock);
+}
+
+bool PdfEditController::fileUnchanged() const {
+    return !m_file.hash.isEmpty() && hashOf(m_docPath) == m_file.hash;
+}
+
+// Ohne Seitenaenderung gehoert der Text in die Beidatei, sonst in die PDF.
+bool PdfEditController::textIsInFile() const {
+    return planIsIdentity() ? m_file.ops.isEmpty() : m_file.ops == m_textOps;
+}
+
+bool PdfEditController::fileIsSettled() const {
+    if (m_openUndo)
+        return false;
+    return !m_ownBackup || (m_file.plan == m_plan && textIsInFile() && fileUnchanged());
+}
+
+bool PdfEditController::openUndoIsNext() const {
+    return m_openUndo && m_stack.index() > 0 && m_stack.command(m_stack.index() - 1) == m_openUndo;
+}
+
+// Noch einmal nur, wenn die PDF Byte fuer Byte unser letzter Stand ist; ein neuer Lauf wuerfe Fremdes weg.
+bool PdfEditController::mayRetry() const {
+    if (!m_ownBackup || !m_file.ours || !QFile::exists(backupPath(m_docPath))
+        || (m_ownAssets && !QFile::exists(assetPath(m_docPath))))
+        return false;
+    return (m_openUndo ? openUndoIsNext() : m_file.plan == m_plan) && fileUnchanged();
+}
+
+// Alles, was mit .mgorig zusammen den gewollten Stand ergibt - auch das noch offene Undo samt Notizlage.
+bool PdfEditController::writeRecovery() {
+    const bool stepBack = openUndoIsNext();
+    m_planOnly = true;
+    if (stepBack) m_stack.undo();
+    const bool ok = writeSidecar(backupPath(m_docPath), m_plan);
+    if (stepBack) m_stack.redo();
+    m_planOnly = false;
+    return ok;
+}
+
+// Ob der Plan verbraucht ist, entscheidet allein der festgehaltene Stand der PDF, nie ein Versuch. Steht etwas noch
+// nicht darin, bleibt alles liegen, was zum Wiederherstellen noetig ist.
 void PdfEditController::consumePlan() {
     if (m_docPath.isEmpty())
         return;
+    m_closing = true;
+    // Geschlossen, bevor die Seitenzahl kam: der geladene Plan wurde nie angewandt.
+    if (m_srcPageCount <= 0 && !m_plan.isEmpty()) {
+        m_heldPlan = m_plan;
+        m_plan.clear();
+    }
+    finishTextNow();
 
-    if (!planIsIdentity()) {
+    bool settled = fileIsSettled();
+    if (!settled && mayRetry()) {
+        if (m_openUndo) undoStep();
+        else            bakeWorking();
+        settled = fileIsSettled();
+    }
+    const bool recovered = settled || writeRecovery();
+
+    const bool hadPlan = !planIsIdentity();
+    if (hadPlan) {
         // Nach dem Verbrauchen ist die Ansichtsreihenfolge die Dateireihenfolge.
         QHash<int, int> keyToNew;
         for (int i = 0; i < m_plan.size(); ++i)
@@ -2313,21 +2661,29 @@ void PdfEditController::consumePlan() {
         m_textOps.clear();
         m_textOpsLoaded = false;
         m_builtOps.clear();
-        setPendingValid(false);
         m_textWorkValid = false;
 
         // Ab jetzt gilt: Ansichtsseite == Dateiseite.
         const int n = m_plan.size();
-        m_plan.resize(n);
-        for (int i = 0; i < n; ++i)
-            m_plan[i] = PdfPlanPage{ i, 0, 0, i };
+        m_plan = identityPlan(n);
         m_srcPageCount = n;
         m_nextPageKey  = n;
         emit planChanged();
     }
 
-    QFile::remove(backupPath(m_docPath));
-    QFile::remove(assetPath(m_docPath));
+    // Erst die Notizen, dann das Loeschen: ihre Lage gilt nur zusammen mit der neuen Seitenfolge.
+    bool notes = true;
+    if (hadPlan || !m_stack.isClean() || !m_formEdits.isEmpty())
+        notes = settled ? saveOverlay() : writeSidecar(m_docPath, m_heldPlan);
+    if (!settled) {
+        emit fileNotice(recovered && notes ? QStringLiteral("kept") : QStringLiteral("keptnotes"));
+    } else if (notes) {
+        if (m_ownBackup)
+            QFile::remove(backupPath(m_docPath));
+        if (m_ownAssets && m_heldPlan.isEmpty())
+            QFile::remove(assetPath(m_docPath));
+    }
+    m_closing = false;
 }
 
 void PdfEditController::releaseDocument() {
@@ -2335,17 +2691,13 @@ void PdfEditController::releaseDocument() {
         return;
     finishOpenSessions();
     finishDrawSession();
-    commitPendingTextOp();                      // Tipp-Session abschließen
-    // Erst verbrauchen, dann speichern: das Sidecar soll die neuen Keys sehen.
-    const bool hadPlan = !planIsIdentity();
     consumePlan();
-    if (hadPlan || !m_stack.isClean() || !m_formEdits.isEmpty())
-        saveOverlay();
     QFile::remove(previewPath(m_docPath));      // Altlast früherer Fassungen
     // Die Textebenen-Arbeitsdatei ist ableitbar und bleibt nicht liegen.
     QFile::remove(textWorkPath(m_docPath));
     resetTextState();
     m_docPath.clear();
+    m_document.setPath({});
     setSelectedId(-1);
     setTool(Select);
     m_stack.clear();
@@ -2353,13 +2705,16 @@ void PdfEditController::releaseDocument() {
     m_nextId = 1;
     m_plan.clear();
     m_srcPageCount = 0;
+    resetFileState();
     ++m_formReadGen;                            // laufendes Lesen verwerfen
     ++m_annotReadGen;
     ++m_layerReadGen;
+    dropSearchableRun();
     setAlreadySearchable(false);
     m_importBaseline.clear();
     m_formFields.clear();
     m_formEdits.clear();
+    m_formStored.clear();
     setFormDirty(false);
     ++m_formValueRev;
     emit formValueRevChanged();
@@ -3610,14 +3965,31 @@ void PdfEditController::undo() {
         startTextRebuild();
         return;
     }
+    if (!undoStep())
+        notifyUnwritten(QStringLiteral("undo"));
+}
+
+// Scheitert das Schreiben, traegt die PDF die Aenderung noch: das Kommando kommt zurueck und bleibt als offen gemerkt.
+bool PdfEditController::undoStep() {
+    m_planFailed = false;
     m_stack.undo();
+    if (!m_planFailed)
+        return true;
+    m_stack.redo();
+    m_openUndo = m_stack.command(m_stack.index() - 1);
+    return false;
 }
 
 void PdfEditController::redo() {
     finishOpenSessions();
     finishDrawSession();
     commitPendingTextOp();
+    m_planFailed = false;
     m_stack.redo();
+    if (m_planFailed) {
+        m_stack.undo();
+        notifyUnwritten(QStringLiteral("page"));
+    }
 }
 
 QString PdfEditController::sidecarPath(const QString& pdfPath) {
@@ -3629,21 +4001,27 @@ bool PdfEditController::saveOverlay() {
         return false;
     finishOpenSessions();
     finishDrawSession();
-
-    bool ok = false;
-
     commitPendingTextOp();                  // schwebende Tipp-Session festschreiben
 
+    const bool ok = writeSidecar(m_docPath, m_heldPlan);
+    if (ok) {
+        m_stack.setClean();
+        m_formStored = m_formEdits;
+    }
+    emit overlaySaved(ok);
+    return ok;
+}
+
+// Angewandte Seitenoperationen stehen in der PDF; ein mitgespeicherter Plan wirkte beim naechsten Oeffnen zweimal.
+// `plan` traegt deshalb nur, was dort NICHT steht.
+bool PdfEditController::writeSidecar(const QString& document, const QVector<PdfPlanPage>& plan) {
+    bool ok = false;
     const bool hasBoxes = m_model.count() > 0;
     const bool hasOps   = !m_textOps.isEmpty();
     const bool hasVals  = !m_formEdits.isEmpty();
 
-    // Der Seiten-Plan gehoert bewusst nicht ins Sidecar: Seitenoperationen wirken
-    // sofort, ein gespeicherter Plan wuerde beim naechsten Oeffnen zweimal wirken.
-    if (!hasBoxes && !hasOps && !hasVals) {
-        ok = mg::editsidecar::entferne(m_docPath);
-        // Ohne Plan verweist nichts mehr auf die Begleitdatei - sie wird aufgeraeumt.
-        QFile::remove(assetPath(m_docPath));
+    if (!hasBoxes && !hasOps && !hasVals && plan.isEmpty()) {
+        ok = mg::editsidecar::entferne(document);
     } else {
         using namespace mg::mgeb;
         //  Die Beidatei gehoert allen drei Editoren: erst die fremden
@@ -3697,6 +4075,12 @@ bool PdfEditController::saveOverlay() {
                 s.gibDoubles(grow.data(), int(grow.size()));
             }
         }
+        if (!plan.isEmpty()) {
+            s.schluessel(k_pageplan);
+            s.beginneListe();
+            for (const PdfPlanPage& p : plan) p.schreibe(s);
+            s.beendeListe();
+        }
         if (hasOps) {
             // Textebenen-Aenderungen sind ein Delta auf die pristine Datei.
             s.schluessel(k_textops);
@@ -3715,12 +4099,8 @@ bool PdfEditController::saveOverlay() {
         }
         s.beendeObjekt();
 
-        ok = mg::editsidecar::schreibeBin(m_docPath, s.fertig());
+        ok = mg::editsidecar::schreibeBin(document, s.fertig());
     }
-
-    if (ok)
-        m_stack.setClean();
-    emit overlaySaved(ok);
     return ok;
 }
 
@@ -3793,6 +4173,7 @@ bool PdfEditController::ladeAus(const Obj& o) {
         if (!name.isEmpty() && vals.wertBei(i).isString())
             m_formEdits.insert(name, vals.wertBei(i).toString());
     }
+    m_formStored = m_formEdits;
     setFormDirty(!m_formEdits.isEmpty());
 
     return true;
@@ -3956,7 +4337,7 @@ void PdfEditController::layerReadFinished(bool hasLayer, int generation) {
 }
 
 void PdfEditController::makeSearchable() {
-    if (m_docPath.isEmpty() || m_searchableBusy)
+    if (m_docPath.isEmpty() || m_searchableRun)
         return;
     if (!mg::ocr::available()) {
         emit searchableFinished(false, 0, 0, 0, QStringLiteral("noocr"));
@@ -3966,50 +4347,69 @@ void PdfEditController::makeSearchable() {
     finishOpenSessions();
     finishDrawSession();
 
-    m_searchableCancel = std::make_shared<std::atomic<bool>>(false);
-    const int gen = ++m_searchableGen;
-    m_searchableBusy = true;
+    m_searchableRun = std::make_shared<SearchableRun>(m_docPath);
     emit searchableBusyChanged();
-    // In eine Nachbardatei schreiben und erst bei Erfolg tauschen.
-    m_pool.start(new PdfSearchableTask(this, m_docPath,
-                                       m_docPath + QStringLiteral(".mgocr.tmp"),
-                                       gen, m_searchableCancel));
+    m_pool.start(new PdfSearchableTask(this, m_searchableRun));
 }
 
 void PdfEditController::cancelSearchable() {
-    if (m_searchableCancel)
-        m_searchableCancel->store(true, std::memory_order_relaxed);
+    if (m_searchableRun)
+        m_searchableRun->cancel.store(true, std::memory_order_relaxed);
 }
 
-void PdfEditController::searchableTaskProgress(int done, int total, int generation) {
-    if (generation != m_searchableGen)
+// Das Dokument geht zu oder wechselt: der Lauf endet ohne Ergebnis, seine Datei bleibt, wie sie ist.
+void PdfEditController::dropSearchableRun() {
+    if (!m_searchableRun)
+        return;
+    cancelSearchable();
+    m_searchableRun.reset();
+    emit searchableBusyChanged();
+}
+
+void PdfEditController::searchableTaskProgress(int done, int total,
+                                               const std::shared_ptr<SearchableRun>& run) {
+    if (run != m_searchableRun)
         return;
     emit searchableProgress(done, total);
 }
 
 void PdfEditController::searchableTaskFinished(bool ok, int pages, int words,
                                                int skipped, const QString& error,
-                                               int generation) {
-    const QString tmp = m_docPath + QStringLiteral(".mgocr.tmp");
-    if (generation != m_searchableGen) {            // veralteter Lauf
-        QFile::remove(tmp);
+                                               const std::shared_ptr<SearchableRun>& run) {
+    if (run != m_searchableRun)                     // verworfener Lauf
         return;
-    }
-    m_searchableBusy = false;
+    m_searchableRun.reset();
     emit searchableBusyChanged();
 
     if (!ok) {
-        QFile::remove(tmp);
         emit searchableFinished(false, 0, 0, 0, error);
         return;
     }
-    // Tausch auf dem GUI-Faden: erst hier schreibt nichts mehr in die alte Datei.
-    if (!QFile::remove(m_docPath) || !QFile::rename(tmp, m_docPath)) {
-        QFile::remove(tmp);
+    if (run->cancel.load(std::memory_order_relaxed)) {      // abgebrochen, als das Ergebnis schon unterwegs war
+        emit searchableFinished(false, 0, 0, 0, QStringLiteral("cancel"));
+        return;
+    }
+    // Seit dem Start umgeschrieben, umbenannt oder ersetzt: das Ergebnis passt nicht mehr zu dieser Datei.
+    if (!run->unchanged()) {
+        emit searchableFinished(false, 0, 0, 0, QStringLiteral("changed"));
+        return;
+    }
+    const bool known = m_ownBackup && fileUnchanged();
+    // Ersetzt in einem Schritt: scheitert er, steht das Original noch da.
+    std::error_code ec;
+    std::filesystem::rename(QFileInfo(run->tmp).filesystemFilePath(),
+                            QFileInfo(run->path).filesystemFilePath(), ec);
+    if (ec) {
         emit searchableFinished(false, 0, 0, 0, QStringLiteral("replace"));
         return;
     }
-    m_textWorkValid = false;
+    if (m_ownBackup) {
+        // Neuer Stand der PDF. Nicht mehr `ours`: noch einmal geschrieben waere die Textebene fort.
+        m_file.hash = known ? hashOf(m_docPath) : QByteArray();
+        m_file.ours = false;
+    } else {
+        m_textWorkValid = false;
+    }
     ++m_layerReadGen;                               // ein noch laufendes Lesen kennt die neue Ebene nicht
     setAlreadySearchable(true);
     emit documentRewritten();
@@ -4341,6 +4741,7 @@ void PdfEditController::formReadFinished(const QVector<mg::PdfFormField>& fields
     m_formFields = fields;
     // Werte fuer Felder, die es hier nicht mehr gibt, stammen aus einem fremden Sidecar.
     if (!m_formEdits.isEmpty()) {
+        const bool stored = m_formEdits == m_formStored;
         QSet<QString> known;
         known.reserve(m_formFields.size());
         for (const mg::PdfFormField& f : m_formFields)
@@ -4352,6 +4753,7 @@ void PdfEditController::formReadFinished(const QVector<mg::PdfFormField>& fields
             else
                 it = m_formEdits.erase(it);
         }
+        if (stored) m_formStored = m_formEdits;
         setFormDirty(!m_formEdits.isEmpty());
     }
     ++m_formValueRev;
@@ -4415,6 +4817,13 @@ QString PdfEditController::formOriginalValue(const QString& name, bool* found,
         return f.value;
     }
     return {};
+}
+
+bool PdfEditController::unwritten() const {
+    return dirty() || m_formEdits != m_formStored
+        || m_openUndo || (m_ownBackup && !textIsInFile())
+        || m_textEditId >= 0 || m_geoEditId >= 0 || m_drawId >= 0
+        || m_busy || m_textOpsBusy || m_searchableRun || m_exportPending != 0;
 }
 
 void PdfEditController::setFormDirty(bool v) {

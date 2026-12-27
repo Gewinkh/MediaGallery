@@ -86,6 +86,7 @@ void DocxEditController::setSource(const QString& s) {
     if (m_source == path)
         return;
     m_source = path;
+    m_document.setPath(path);
     emit sourceChanged();
 
     m_ready = false;
@@ -96,10 +97,10 @@ void DocxEditController::setSource(const QString& s) {
     m_cursor   = DocxCursor();
     emit readyChanged();
     emit modifiedChanged();
+    const int gen = ++m_loadGen;
     if (path.isEmpty())
         return;
 
-    const int gen = ++m_loadGen;
     QPointer<DocxEditController> self(this);
 
     class LoadTask : public QRunnable {
@@ -2939,7 +2940,8 @@ void DocxEditController::startSaveWorker(const QString& targetPath, bool direct)
         SaveTask(QPointer<DocxEditController> c, QString src, QString tgt,
                  QHash<QString, QByteArray> parts, bool direct, bool dropBak)
             : m_c(c), m_src(std::move(src)), m_tgt(std::move(tgt)),
-              m_parts(std::move(parts)), m_direct(direct), m_dropBak(dropBak)
+              m_parts(std::move(parts)), m_direct(direct), m_dropBak(dropBak),
+              m_writing(mg::OpenDocument::writing(m_src))
         { setAutoDelete(true); }
         void run() override {
             QString err;
@@ -2996,7 +2998,8 @@ void DocxEditController::startSaveWorker(const QString& targetPath, bool direct)
             auto c = m_c;
             const QString tgt = m_tgt;
             const bool direct = m_direct;
-            QMetaObject::invokeMethod(qApp, [c, ok, tgt, err, direct]() {
+            // Erst nach der Rückmeldung frei: bis dahin hält der Editor die Datei für ungespeichert.
+            QMetaObject::invokeMethod(qApp, [c, ok, tgt, err, direct, writing = std::move(m_writing)]() {
                 if (!c) return;
                 c->m_busy = false;
                 emit c->busyChanged();
@@ -3015,6 +3018,7 @@ void DocxEditController::startSaveWorker(const QString& targetPath, bool direct)
         QHash<QString, QByteArray> m_parts;
         bool m_direct;
         bool m_dropBak;
+        std::shared_ptr<void> m_writing;
     };
     QThreadPool::globalInstance()->start(
         new SaveTask(self, srcPath, targetPath, parts, direct,

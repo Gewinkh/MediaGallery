@@ -429,6 +429,7 @@ enum class StringKey {
     DropMoved,
     DropCopied,
     DropFailed,
+    FileHeldByEditor,
     DropCollisionTitle,
     DropCollisionText,
     DropCollisionReplace,
@@ -835,6 +836,13 @@ enum class StringKey {
     PdfInsertPagesFileTitle,    // Dateidialog: Titel („PDF auswählen")
     PdfPagesInsertedToast,      // Toast: „%1 Seite(n) eingefügt"
     PdfPagesInsertFailedToast,  // Toast: Einfügen fehlgeschlagen
+    PdfFilePageFailed,          // Toast: Seitenoperation nicht geschrieben
+    PdfFileUndoFailed,          // Toast: Undo einer Seitenoperation nicht geschrieben
+    PdfFileTextFailed,          // Toast: Textänderung nicht geschrieben, bleibt vorgemerkt
+    PdfFilePlanHeld,            // Toast: geladene Seitenfolge nicht anwendbar
+    PdfFileLeftover,            // Toast: alte Sicherung daneben, Seitenoperationen gesperrt
+    PdfFileKept,                // Toast: beim Schließen unvollständig, Sicherung bleibt
+    PdfFileKeptNotes,           // Toast: dazu ließen sich die Notizen nicht speichern
     PdfMovePageTip,             // Vorschauleiste: Ziehen sortiert die Seite um
     PdfPageImportedBadge,       // Vorschauleiste: Marke „eingefügt"
     PdfCaretPageNotEditable,    // Hinweis: Seite nicht zeichenweise bearbeitbar

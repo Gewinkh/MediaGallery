@@ -688,11 +688,11 @@ Item {
                     if (galleryView._editableTextFocused()) return
                     const name = mediaModel.undoFileOpName()
                     const n = mediaModel.undoFileOpCount()
-                    pane.statusRequested(mediaModel.undoFileOp()
-                        ? App.uiText(App.language, "FileUndoRestored") + name
-                          + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
-                                        .replace("%1", n - 1) : "")
-                        : App.uiText(App.language, "FileUndoNothing"))
+                    if (mediaModel.undoFileOp())
+                        pane.statusRequested(App.uiText(App.language, "FileUndoRestored") + name
+                            + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
+                                          .replace("%1", n - 1) : ""))
+                    else pane._fileOpStopped(name, mediaModel.undoFileOpCount(), "FileUndoNothing")
                 }
             }
             Shortcut {
@@ -701,11 +701,11 @@ Item {
                     if (galleryView._editableTextFocused()) return
                     const name = mediaModel.redoFileOpName()
                     const n = mediaModel.redoFileOpCount()
-                    pane.statusRequested(mediaModel.redoFileOp()
-                        ? App.uiText(App.language, "FileRedoDeleted") + name
-                          + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
-                                        .replace("%1", n - 1) : "")
-                        : App.uiText(App.language, "FileRedoNothing"))
+                    if (mediaModel.redoFileOp())
+                        pane.statusRequested(App.uiText(App.language, "FileRedoDeleted") + name
+                            + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
+                                          .replace("%1", n - 1) : ""))
+                    else pane._fileOpStopped(name, mediaModel.redoFileOpCount(), "FileRedoNothing")
                 }
             }
             // Strg+A wählt, was der Filter durchlässt - man kann nur wählen, was man sieht. Esc gehört NICHT hierher,
@@ -1591,6 +1591,14 @@ Item {
         }
     }
 
+    // Liegt noch etwas auf dem Stapel, wurde der Schritt nicht verworfen, sondern verweigert.
+    function _fileOpStopped(name, left, nothingKey) {
+        pane.statusRequested(mediaModel.heldByEditor.length > 0
+            ? App.uiText(App.language, "FileHeldByEditor").arg(mediaModel.heldByEditor)
+            : left > 0 ? App.uiText(App.language, "DropFailed") + name
+                       : App.uiText(App.language, nothingKey))
+    }
+
     Connections {
         target: mediaModel
         function onFileDateNotWritten(fileName) {
@@ -1599,8 +1607,7 @@ Item {
         }
         // Strg+Z hat "Wiederhergestellt" schon gemeldet; nur ein Rückweg, der beim Kopieren scheitert, meldet sich nach.
         function onUndoFinished(filePath, ok) {
-            if (!ok) pane.statusRequested(App.uiText(App.language, "DropFailed")
-                                          + filePath.substring(filePath.lastIndexOf("/") + 1))
+            if (!ok) pane._fileOpStopped(filePath.substring(filePath.lastIndexOf("/") + 1), 1, "")
         }
     }
 
