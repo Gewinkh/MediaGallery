@@ -28,6 +28,10 @@ Item {
     readonly property font _kopfSchrift: App.fallbackFont("monospace", 11)
     //  Kasten, dessen Knopf gerade den Haken zeigt; ein Zeitgeber fuer alle statt einer je Kasten.
     property int _kopiert: -1
+    //  Auf ganze Geraetepunkte, wie `raster::auf`.
+    function _rast(v) { return Math.floor(v * sicht.pixelRatio + 0.5) / sicht.pixelRatio }
+    //  Schiebt den Inhalt der Rolle auf ganze Geraetepunkte: jeder Rollstand verschiebt dann nur das Bild.
+    Translate { id: ursprung; x: sicht.originShift.x; y: sicht.originShift.y }
     Timer { id: zurueck; interval: 1400; onTriggered: root._kopiert = -1 }
 
     //  `colorFor` ist ein Aufruf und bindet nicht; erst das Lesen von `profile` (NOTIFY paletteChanged) tut es.
@@ -141,7 +145,10 @@ Item {
     on_SollBreiteChanged: root._breiteFolgen()
     //  Beim zweiten Oeffnen kam die Quelle vor der Breite: gebaut wurde fuer 40 px (duenne Spalte), dann ein zweites Mal.
     property bool _breiteDa: false
-    Component.onCompleted: if (flick.width > 0) root._breiteDa = true
+    Component.onCompleted: {
+        flick.contentItem.transform = ursprung
+        if (flick.width > 0) root._breiteDa = true
+    }
     Connections {
         target: App
         function onLayoutMovingChanged() {
@@ -164,6 +171,7 @@ Item {
         document: doc.textDocument
         targetWidth: root._sollBreite
         tocTargetWidth: root._tocPlatz ? root._breiteMit : 0
+        diagramWidth: flick.width - 2 * root._pad - (root._tocDa ? root._tocBreite + root._tocAbstand : 0)
         // Nach jedem neuen Dokument: bei derselben Datei die Stelle halten, bei einer anderen nach oben.
         //  `revision` meldet sich mit jedem Zustandswechsel, auch beim Start eines Neubaus; gezaehlt wird nur ein neues Dokument.
         property int _gesehen: 0
@@ -212,67 +220,27 @@ Item {
         //  Tabellenzelle; an bis zu 1250 Rechtecken je Bild wartete KWin bis zu 100 ms mit dem naechsten.
         Rectangle { width: flick.width; height: flick.contentHeight; color: Editor.background }
 
-        Repeater {
-            model: view.codeBoxes
-            delegate: Rectangle {
-                id: kasten
-                required property real boxX
-                required property real boxY
-                required property real boxWidth
-                required property real boxHeight
-                required property real boxHeader
-                required property string boxLanguage
-                x: sicht.x + kasten.boxX
-                y: sicht.y + kasten.boxY
-                width: kasten.boxWidth
-                height: kasten.boxHeight
-                radius: 8
-                color: root._termBg
-                border.width: 1
-                border.color: root._termLine
-
-                // Oben rund, unten gerade: das zweite Rechteck deckt die unteren Rundungen der Leiste ab.
-                Rectangle {
-                    id: kopf
-                    x: 1; y: 1
-                    width: kasten.width - 2
-                    height: kasten.boxHeader - 1
-                    radius: 7
-                    color: root._termHead
-                }
-                Rectangle { x: 1; y: kopf.height - 7; width: kopf.width; height: 8; color: root._termHead }
-                Rectangle { x: 1; y: kasten.boxHeader; width: kopf.width; height: 1; color: root._termLine }
-                // Feste, auf ganze Pixel gerundete Lage: in einer `Row` liefen die Punkte oben buendig mit der
-                // hoeheren Beschriftung. Einzeln statt per Repeater: beim Rollen entsteht das je Kasten neu.
-                readonly property real _punktY: Math.round(kopf.y + (kopf.height - 10) / 2)
-                Rectangle { x: 12; y: kasten._punktY; width: 10; height: 10; radius: 5; color: "#ff5f57"; opacity: 0.85 }
-                Rectangle { x: 28; y: kasten._punktY; width: 10; height: 10; radius: 5; color: "#febc2e"; opacity: 0.85 }
-                Rectangle { x: 44; y: kasten._punktY; width: 10; height: 10; radius: 5; color: "#28c840"; opacity: 0.85 }
-                Text {
-                    x: 12 + 3 * 16 + 6
-                    y: Math.round(kopf.y + (kopf.height - implicitHeight) / 2)
-                    text: kasten.boxLanguage
-                    color: Editor.gutterText
-                    font: root._kopfSchrift
-                }
-            }
-        }
-
-        //  Zeichnet den Text nahe dem Fenster; die TextEdit legt nur aus und markiert. Qt baute sonst beim Betreten einer
-        //  grossen Tabelle alle ihre Zellen auf einmal.
+        //  Zeichnet Text und Code-Kaesten nahe dem Fenster; die TextEdit legt nur aus und markiert. Qt baute sonst beim
+        //  Betreten einer grossen Tabelle alle ihre Zellen auf einmal.
         MarkdownViewport {
             id: sicht
             objectName: "markdownViewport"
             //  Allein aus flick.width, gleich der Mitte zwischen Rand und Verzeichnis: ueber `width` kam die Breite einen
             //  Schritt spaeter an, x sprang je Teilerschritt hin und zurueck, und Qts Software-Zeichner lief jedes Mal alle
             //  Textknoten darunter neu durch.
+            //  Auf ganze Geraetepunkte wie der Ursprung der Rolle: das Dokument rundet nur in sich.
             x: {
                 const raum = flick.width - 2 * root._pad - (root._tocDa ? root._tocBreite : 0)
-                return root._pad + Math.max(0, raum - (root._tocDa ? root._abstandBei(raum) : 0) - root._maxWidth) / 2
+                return root._rast(root._pad + Math.max(0, raum - (root._tocDa ? root._abstandBei(raum) : 0) - root._maxWidth) / 2)
             }
-            y: root._pad
+            y: root._rast(root._pad)
             width: root._sollBreite
             height: doc.height
+            boxFill: root._termBg
+            boxHead: root._termHead
+            boxLine: root._termLine
+            boxText: Editor.gutterText
+            boxFont: root._kopfSchrift
             markdownView: view
             textItem: doc
             viewTop: flick.contentY - sicht.y
@@ -280,6 +248,9 @@ Item {
             onAnkerVerschoben: function (dy) {
                 flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY + dy))
             }
+
+            //  Fuer den Teil eines gezoomten Diagramms neben der Lesespalte; ueber dem Text gilt der Zeiger der TextEdit.
+            HoverHandler { cursorShape: sicht.diagrammZiehbar(point.position) ? Qt.OpenHandCursor : Qt.ArrowCursor }
 
             TextEdit {
                 id: doc
@@ -352,13 +323,15 @@ Item {
                 function _hinweis() {
                     return App.uiText(App.language, knopf.kopiert ? "MarkdownCopied" : "MarkdownCopyCode")
                 }
-                x: sicht.x + knopf.boxX + knopf.boxWidth - width - 6
-                y: sicht.y + knopf.boxY + (knopf.boxHeader - height) / 2
+                //  An den gerundeten Kanten des Kastens, den `sicht` zeichnet.
+                x: sicht.x + root._rast(knopf.boxX + knopf.boxWidth) - root._rast(width + 6) + sicht.itemNudge
+                y: sicht.y + root._rast(knopf.boxY) + root._rast((knopf.boxHeader - height) / 2) + sicht.itemNudge
                 width: 26; height: 22; radius: 5
                 color: knopfMaus.containsMouse ? root._termLine : "transparent"
 
                 DrawnIcon {
-                    anchors.centerIn: parent
+                    x: root._rast((knopf.width - size) / 2)
+                    y: root._rast((knopf.height - size) / 2)
                     size: 15
                     name: knopf.kopiert ? "check" : "copy"
                     color: knopf.kopiert ? root._edColor("string") : Editor.gutterText
@@ -384,7 +357,7 @@ Item {
         }
     }
 
-    SmoothWheelArea { flickable: flick }
+    SmoothWheelArea { flickable: flick; smallSteps: true }
 
     //  Ueber der Radflaeche: Strg+Rad zoomt ein Diagramm, Umschalt- oder Querrad verschiebt es; sonst rollt die Seite.
     MouseArea {

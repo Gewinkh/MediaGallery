@@ -1163,6 +1163,7 @@ Item {
         z: 0
         stepFactor: 0.5
         crossFactor: 0.25
+        smallSteps: true
         edgeSpeed: root._ziehAbstand === 0 ? 0
                    : Math.sign(root._ziehAbstand) * Math.min(1800, 150 + Math.abs(root._ziehAbstand) * 12)
         // Die Auswahl muss mitziehen, sonst rollt nur die Ansicht. Sie endet an der letzten SICHTBAREN Zeile, nicht

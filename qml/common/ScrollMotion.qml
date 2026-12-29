@@ -1,8 +1,8 @@
 import QtQuick
 import MediaGallery 1.0
 
-// Gleitbewegung einer Rollachse. Ein Takt laeuft ueber alle Rastungen durch; eine neue setzt nur das Ziel um und behaelt
-// das Tempo. `FrameAnimation` taugt dafuer nicht: ihre `frameTime` ist die Wanduhr, nicht die Zeit der Bilduhr.
+// Gleitbewegung einer Rollachse. Ein Takt laeuft ueber alle Rastungen durch, eine neue setzt nur das Ziel um.
+// `FrameAnimation` taugt dafuer nicht: ihre `frameTime` ist die Wanduhr, nicht die Zeit der Bilduhr.
 QtObject {
     id: motion
 
@@ -39,39 +39,28 @@ QtObject {
         else motion.flickable.contentY = v
     }
 
+    //  Rad: gleichmaessig ohne An- und Auslauf. Eine Kurve legt die halbe Strecke in wenige Bilder, bei ausgelassenen
+    //  Bildern ein Sprung um mehrere Zeilen. 120 ms ueberbruecken die Luecken eines feinen Rads (15 statt 120 je Ereignis).
     //  Vom laufenden Ziel aus, damit sich schnelle Rastungen addieren statt sich zu verwerfen.
-    function glideBy(delta, jetzt = Date.now()) {
-        const dauer = motion._rastDauer(delta * motion._rastung > 0 ? jetzt - motion._rastZeit : Infinity)
-        motion._rastung = delta
-        motion._rastZeit = jetzt
-        motion.glideTo((motion.running ? motion.to : motion.pos()) + delta, dauer)
-    }
-    //  Langsam gedreht kommt die naechste Rastung erst nach dem Ende der 180 ms: die Flaeche stand bei 300 ms Abstand die
-    //  halbe Zeit. Das Gleiten reicht deshalb bis ueber die erwartete naechste; ab 400 ms laeuft das wieder aus, einzelne
-    //  Rastungen bleiben kurz.
-    function _rastDauer(abstand) {
-        if (!(abstand < 650)) return 180
-        const lang = Math.max(180, Math.min(480, 1.5 * abstand))
-        return abstand <= 400 ? lang : lang - (lang - 180) * (abstand - 400) / 250
-    }
-    property real _rastung: 0
-    property real _rastZeit: 0
+    readonly property int radDauer: 120
+    function glideBy(delta) { motion.glideTo((motion.running ? motion.to : motion.pos()) + delta, motion.radDauer, true) }
     //  Touchpad: kurz genug fuer den Finger, lang genug fuer die Luecken zwischen seinen Ereignissen (7-35 ms). Ohne
     //  Gleiten stand ein Drittel der Bilder still.
     function pan(delta) { motion.glideTo((motion.running ? motion.to : motion.pos()) + delta, 60) }
 
-    function glideTo(ziel, dauer = 180) {
+    function glideTo(ziel, dauer = 180, gleichmaessig = false) {
         const von = motion.pos()
-        const tempo = motion._gleitet ? motion._tempo() : 0
+        const tempo = motion._gleitet && !gleichmaessig ? motion._tempo() : 0
         motion.to = motion.clamp(ziel)
         const weg = motion.to - von
         if (weg === 0) { motion.stop(); return }
         motion._von = von
         motion._zeit = 0
+        motion._gleichmaessig = gleichmaessig
         //  Aus der Ruhe und bei Umkehr OutCubic (Anfangstempo 3 * Weg / Dauer), sonst im laufenden Tempo weiter.
         motion._start = tempo * weg > 0 ? tempo : 3 * weg / dauer
         //  Schneller als OutCubic liefe ueber das Ziel hinaus: dann kuerzer statt weiter.
-        motion._dauer = Math.min(dauer, 3 * weg / motion._start)
+        motion._dauer = gleichmaessig ? dauer : Math.min(dauer, 3 * weg / motion._start)
         motion._gleitet = true
         motion._anlaufen()
     }
@@ -88,7 +77,7 @@ QtObject {
         if (!motion._gleitet) return
         motion._von += um
         if (zielMit) motion.to += um
-        else motion.glideTo(motion.to)
+        else motion.glideTo(motion.to, motion._gleichmaessig ? motion.radDauer : 180, motion._gleichmaessig)
     }
 
     function stop() {
@@ -97,6 +86,7 @@ QtObject {
     }
 
     property bool _gleitet: false
+    property bool _gleichmaessig: false
     property real _dichte: 1
     property real _von: 0
     property real _start: 0
@@ -106,6 +96,7 @@ QtObject {
     property real _letzte: 0
 
     function _tempo() {
+        if (motion._gleichmaessig) return (motion.to - motion._von) / motion._dauer
         const s = Math.min(1, motion._zeit / motion._dauer)
         return motion._start * (1 - 4 * s + 3 * s * s) + (motion.to - motion._von) / motion._dauer * 6 * (s - s * s)
     }
@@ -122,9 +113,10 @@ QtObject {
         motion._zeit += dt
         const s = Math.min(1, motion._zeit / motion._dauer)
         if (s >= 1) motion.stop()
+        const weg = motion.to - motion._von
         motion.setPos(motion._raster(s >= 1 ? motion.to
-                                            : motion._von + motion._start * motion._dauer * s * (1 - s) * (1 - s)
-                                              + (motion.to - motion._von) * s * s * (3 - 2 * s)))
+                                   : motion._von + (motion._gleichmaessig ? weg * s
+                                       : motion._start * motion._dauer * s * (1 - s) * (1 - s) + weg * s * s * (3 - 2 * s))))
     }
 
     property NumberAnimation _takt: NumberAnimation {

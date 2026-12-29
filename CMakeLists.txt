@@ -296,6 +296,8 @@ add_library(mg_lib STATIC
     src/editor/TexFormel.h
     src/editor/MarkdownView.cpp
     src/editor/MarkdownView.h
+    src/editor/MarkdownRaster.cpp
+    src/editor/MarkdownRaster.h
     src/editor/MarkdownToc.cpp
     src/editor/MarkdownToc.h
     src/editor/CodeViewport.cpp

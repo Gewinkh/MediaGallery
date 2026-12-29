@@ -7,6 +7,7 @@
 #include "core/Strings.h"
 #include "core/TextEncoding.h"
 #include "editor/EditorController.h"
+#include "editor/MarkdownRaster.h"
 #include "editor/MarkdownRender.h"
 #include "editor/TextPdfExporter.h"
 
@@ -225,16 +226,14 @@ QVariant MarkdownCodeBoxes::data(const QModelIndex& index, int role) const {
     case XRole:        return b.rect.x();
     case YRole:        return b.rect.y();
     case WidthRole:    return b.rect.width();
-    case HeightRole:   return b.rect.height();
     case HeaderRole:   return md::kCodeHeader;
-    case LanguageRole: return b.language;
     default:           return {};
     }
 }
 
 QHash<int, QByteArray> MarkdownCodeBoxes::roleNames() const {
     return {{IndexRole, "boxIndex"}, {XRole, "boxX"}, {YRole, "boxY"}, {WidthRole, "boxWidth"},
-            {HeightRole, "boxHeight"}, {HeaderRole, "boxHeader"}, {LanguageRole, "boxLanguage"}};
+            {HeaderRole, "boxHeader"}};
 }
 
 //  Beide Kanten wachsen mit dem Index: die Kaesten stehen in Dokumentreihenfolge und ueberlappen nicht. Der Saum baut
@@ -388,6 +387,12 @@ void MarkdownView::setTocTargetWidth(qreal w) {
     if (w == m_tocTargetWidth) return;
     m_tocTargetWidth = w;
     emit targetWidthChanged();
+}
+
+void MarkdownView::setDiagramWidth(qreal w) {
+    if (w == m_diagramWidth) return;
+    m_diagramWidth = w;
+    emit diagramWidthChanged();
 }
 
 void MarkdownView::setLayoutWidth(qreal w) {
@@ -785,15 +790,10 @@ void MarkdownGrid::rebuild(bool erzwungen) {
             md::gridLines(neu, m_von, m_bis, m_lines, &m_kopf);
         }
         m_color = m_view->tableLineColor();
-        //  Ganze Pixel nach der Regel des Software-Renderers (Pixelmitte im Rechteck): bei Faktor 1 dieselben Pixel,
-        //  und `updatePaintNode` darf den Balken als Bild zeichnen.
-        const auto pixel = [](qreal v) { return std::ceil(v - 0.5); };
         for (const md::QuoteBar& q : m_view->quoteBars()) {
-            const qreal oben = pixel(u ? u->abbilden(q.top) : q.top), unten = pixel(u ? u->abbilden(q.bottom) : q.bottom);
+            const qreal oben = u ? u->abbilden(q.top) : q.top, unten = u ? u->abbilden(q.bottom) : q.bottom;
             if (oben >= m_bis) break;
-            const qreal links = pixel(q.x);
-            if (unten > m_von)
-                m_balken.append({QRectF(links, oben, pixel(q.x + md::kQuoteBar) - links, unten - oben), q.callout});
+            if (unten > m_von) m_balken.append({QRectF(q.x, oben, md::kQuoteBar, unten - oben), q.callout});
         }
         if (const md::RenderedDocument* d = m_view->shownDocument()) {
             m_kopfFarbe = d->tableHead;
@@ -806,13 +806,10 @@ void MarkdownGrid::rebuild(bool erzwungen) {
     update();
 }
 
-namespace {
-//  Knoten sterben im Render-Faden, mit der Wurzel die Farbbilder ihrer Flaechen.
-struct GitterWurzel : QSGTransformNode {
-    QHash<QRgb, QSGTexture*> bilder;
-    ~GitterWurzel() override { qDeleteAll(bilder); }
-};
-}  // namespace
+void MarkdownGrid::itemChange(ItemChange change, const ItemChangeData& data) {
+    QQuickItem::itemChange(change, data);
+    if (change == ItemDevicePixelRatioHasChanged) update();
+}
 
 //  Rechteckknoten wie Qts eigene Raender: eigene Geometrie liesse der Software-Renderer still weg.
 QSGNode* MarkdownGrid::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
@@ -824,7 +821,7 @@ QSGNode* MarkdownGrid::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     QSGNode* oben = old;
     if (!oben) {
         oben = new QSGTransformNode;
-        oben->appendChildNode(new GitterWurzel);
+        oben->appendChildNode(new QSGTransformNode);
         oben->appendChildNode(window()->createRectangleNode());
     }
     //  Durchsichtig und zuoberst: ist er neu, schluckt der Schaden des Software-Renderers alle Teile darunter als
@@ -837,62 +834,38 @@ QSGNode* MarkdownGrid::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         deckel->setColor(Qt::transparent);
         deckel->markDirty(QSGNode::DirtyMaterial);
     }
-    auto* wurzel = static_cast<GitterWurzel*>(oben->firstChild());
+    QSGNode* wurzel = oben->firstChild();
+    const qreal d = window()->effectiveDevicePixelRatio();
+    const auto alle = [&](const auto& dazu) {
+        for (const QRectF& r : std::as_const(m_kopf)) dazu(raster::gitter(r, d), m_kopfFarbe);   // die Kopfflaeche unter den Linien
+        for (const QRectF& r : std::as_const(m_lines)) dazu(raster::gitter(r, d), m_color);
+        for (const auto& [r, hinweis] : std::as_const(m_balken)) dazu(raster::flaeche(r, d), hinweis ? m_accent : m_quoteColor);
+    };
     QSGNode* k = wurzel->firstChild();
-    const auto setze = [&](QSGNode* neu) {
-        if (k) {
-            wurzel->insertChildNodeBefore(neu, k);
+    const auto rest = [&] {
+        while (k) {
+            QSGNode* weiter = k->nextSibling();
             wurzel->removeChildNode(k);
             delete k;
-        } else {
-            wurzel->appendChildNode(neu);
+            k = weiter;
         }
     };
-    //  Deckend auf Software als Bild mit Alphakanal wie die Toenungen: deckende Rechteckknoten zerstueckelten je Bild
-    //  die verdeckte Region aller Knoten darunter. Nur auf ganzen Pixeln, sonst rundet das Bild eine Zeile anders.
-    const bool eigen = MarkdownView::eigeneToenung();
-    const auto rechteck = [&](const QRectF& r, const QColor& farbe) {
-        if (eigen && farbe.alpha() == 255 && r == QRectF(r.toRect())) {
-            QSGTexture*& tex = wurzel->bilder[farbe.rgba()];
-            if (!tex) {
-                QImage punkt(2, 1, QImage::Format_ARGB32_Premultiplied);
-                punkt.fill(Qt::transparent);
-                punkt.setPixelColor(0, 0, farbe);
-                tex = window()->createTextureFromImage(punkt, QQuickWindow::TextureHasAlphaChannel);
-            }
-            auto* bild = dynamic_cast<QSGImageNode*>(k);
-            //  Erst ganz eingerichtet einhaengen: ohne Textur stuerzte der Software-Renderer beim Einfuegen ab.
-            if (!bild) {
-                bild = window()->createImageNode();
-                bild->setTexture(tex);
-                bild->setSourceRect(QRectF(0, 0, 1, 1));
-                bild->setRect(r);
-                setze(bild);
-            } else {
-                if (bild->texture() != tex) bild->setTexture(tex);
-                bild->setRect(r);
-            }
-            k = bild->nextSibling();
-            return;
-        }
-        auto* linie = dynamic_cast<QSGRectangleNode*>(k);
-        if (!linie) {
-            linie = window()->createRectangleNode();
-            setze(linie);
-        }
-        linie->setRect(r);
-        linie->setColor(farbe);
-        k = linie->nextSibling();
-    };
-    for (const QRectF& r : m_kopf) rechteck(r, m_kopfFarbe);   // die Kopfflaeche unter den Linien
-    for (const QRectF& r : m_lines) rechteck(r, m_color);
-    for (const auto& [r, hinweis] : m_balken) rechteck(r, hinweis ? m_accent : m_quoteColor);
-    while (k) {
-        QSGNode* weiter = k->nextSibling();
-        wurzel->removeChildNode(k);
-        delete k;
-        k = weiter;
+    if (MarkdownView::eigeneToenung()) {
+        rest();
+        auto knoten = std::make_unique<raster::Flaechen>(window(), d);
+        alle([&](const QRect& g, const QColor& farbe) { knoten->dazu(g, farbe); });
+        if (!knoten->leer()) wurzel->appendChildNode(knoten.release());
+        return oben;
     }
+    if (k && k->type() == QSGNode::RenderNodeType) rest();
+    alle([&](const QRect& g, const QColor& farbe) {
+        auto* r = static_cast<QSGRectangleNode*>(k);
+        if (r) k = r->nextSibling();
+        else wurzel->appendChildNode(r = window()->createRectangleNode());
+        r->setRect(raster::logisch(g, d));
+        r->setColor(farbe);
+    });
+    rest();
     return oben;
 }
 
@@ -912,6 +885,10 @@ MarkdownViewport::MarkdownViewport(QQuickItem* parent) : QQuickItem(parent) {
     setFiltersChildMouseEvents(true);
     //  Nach dem Griff eines Diagramm-Zugs gehen Zug und Loslassen an die Ansicht; ohne Knopf stellte Qt sie nie zu.
     setAcceptedMouseButtons(Qt::LeftButton);
+    connect(this, &MarkdownViewport::boxStyleChanged, this, [this] {
+        m_koepfeNeu = true;
+        update();
+    });
     connect(&LayoutMotion::instance(), &LayoutMotion::movingChanged, this, [this](bool bewegt) {
         const md::RenderedDocument* d = m_view ? m_view->shownDocument() : nullptr;
         if (bewegt || !d || d->diagramme.isEmpty() || m_revision != m_view->revision()) return;
@@ -965,7 +942,7 @@ QTextBlock MarkdownViewport::kaestchenBei(QPointF p) const {
 
 //  Wie `bild`: die Breite steht in der Zeile, die Hoehe folgt dem Seitenverhaeltnis des Platzhalters. Mit `nur` das
 //  Diagramm dieser Nummer, wo immer `p` liegt.
-int MarkdownViewport::diagrammBei(QPointF p, QRectF* kasten, QTextImageFormat* f, int nur) const {
+int MarkdownViewport::diagrammBei(QPointF p, Kasten* kasten, int nur) const {
     const md::RenderedDocument* doc = m_view ? m_view->shownDocument() : nullptr;
     if (!doc || doc->diagramme.isEmpty() || m_revision != m_view->revision()) return -1;
     //  Waehrend der Breitenvorschau ruht das Diagramm: sein Kasten im Dokument ist noch der alte.
@@ -982,10 +959,13 @@ int MarkdownViewport::diagrammBei(QPointF p, QRectF* kasten, QTextImageFormat* f
             if (!bf.isValid() || bf.width() <= 0 || !z.isValid()) return -1;
             const qreal a = z.cursorToX(0), e = z.cursorToX(1);
             const qreal bw = std::abs(e - a), h = bf.height() * bw / bf.width();
-            const QRectF r(s.pos.x() + std::min(a, e), s.pos.y() + z.y() + z.ascent() - h, bw, h);
-            if (nur < 0 && !r.contains(p)) return -1;
-            if (kasten) *kasten = r;
-            if (f) *f = bf;
+            Kasten k;
+            k.zeile = QRectF(s.pos.x() + std::min(a, e), s.pos.y() + z.y() + z.ascent() - h, bw, h);
+            k.kasten = md::diagrammKasten(doc->diagramme[i], k.zeile, z.width(), m_view->diagrammSichten().value(i).zoom,
+                                          m_view->diagramWidth());
+            k.grund = md::diagrammGrund(bf, bw);
+            if (nur < 0 && !k.kasten.contains(p)) return -1;
+            if (kasten) *kasten = k;
             return i;
         }
     }
@@ -993,33 +973,39 @@ int MarkdownViewport::diagrammBei(QPointF p, QRectF* kasten, QTextImageFormat* f
 }
 
 bool MarkdownViewport::diagrammRad(QPointF p, qreal stufen, qreal dx, qreal dy) {
-    QRectF r;
-    QTextImageFormat f;
-    const int i = diagrammBei(p, &r, &f);
-    return i >= 0 && diagrammSchieben(i, r, f, p, stufen, QPointF(dx, dy));
+    Kasten k;
+    const int i = diagrammBei(p, &k);
+    return i >= 0 && diagrammSchieben(i, k, p, stufen, QPointF(dx, dy));
 }
 
 //  Um `p` zoomen `stufen` Rastungen, sonst verschiebt `weg` den Ausschnitt. Der Kasten behaelt beim Zoom seine Hoehe
 //  (Ausschnitt) bis nach dem ersten Bild: so erscheint der Zoom ohne die Neuauslegung ab dem Diagramm.
-bool MarkdownViewport::diagrammSchieben(int i, const QRectF& kasten, const QTextImageFormat& f, QPointF p, qreal stufen,
-                                        QPointF weg) {
+bool MarkdownViewport::diagrammSchieben(int i, const Kasten& k, QPointF p, qreal stufen, QPointF weg) {
     const md::RenderedDocument* doc = m_view ? m_view->shownDocument() : nullptr;
-    if (!doc || i < 0 || i >= doc->diagramme.size() || f.width() <= 0) return false;
+    if (!doc || i < 0 || i >= doc->diagramme.size() || k.grund <= 0) return false;
     const md::DiagrammBild& d = doc->diagramme[i];
     md::DiagrammSicht& s = m_view->diagrammSichten()[i];
     const md::DiagrammSicht vorher = s;
-    const qreal grund = md::diagrammGrund(f, kasten.width());
-    const qreal m = md::diagrammBegrenzen(d, kasten.size(), grund, s);
-    QSizeF neu = kasten.size();
+    s.anteil = k.anteil();
+    const qreal m = md::diagrammBegrenzen(d, k.kasten.size(), k.grund, s);
     if (stufen != 0) {
         //  Der Punkt unter dem Zeiger bleibt stehen; 15 % je Rastung wie der PDF-Zoom.
-        const QPointF q = p - kasten.topLeft();
-        const QPointF punkt = s.mitte + (q - QPointF(kasten.width(), kasten.height()) / 2) / m;
+        const QPointF q = p - k.kasten.center();
+        const QPointF punkt = s.mitte + q / m;
         s.zoom *= std::pow(1.15, stufen);
-        s.mitte = punkt - (q - QPointF(neu.width(), neu.height()) / 2) / md::diagrammBegrenzen(d, neu, grund, s);
+        //  Die Breite gilt sofort, sie legt nichts neu aus.
+        const auto breit = [&] {
+            const qreal b = md::diagrammKasten(d, k.zeile, zeilenBreite(d), s.zoom, m_view->diagramWidth()).width();
+            s.anteil = k.zeile.width() / b;
+            return QSizeF(b, k.kasten.height());
+        };
+        const qreal neu = md::diagrammBegrenzen(d, breit(), k.grund, s);
+        s.mitte = punkt - q / neu;
         m_radDiagramm = i;
         m_radPunkt = punkt;
         m_radZeiger = p;
+        md::diagrammBegrenzen(d, breit(), k.grund, s);
+        m_radWaechst = window() && std::abs(kastenHoehe(d, k, s.zoom) - k.kasten.height()) >= 0.5 ? i : -1;
         //  Der Kasten waechst nach dem ersten Bild des Zooms; Rastungen bis dahin fasst ein Aufruf zusammen.
         if (!m_radBild && window())
             m_radBild = connect(window(), &QQuickWindow::frameSwapped, this, [this] {
@@ -1027,10 +1013,10 @@ bool MarkdownViewport::diagrammSchieben(int i, const QRectF& kasten, const QText
                 radRuhe();
             }, Qt::QueuedConnection);
     } else {
-        if (!md::diagrammUeberstehend(d, kasten.size(), grund, s)) return false;
+        if (!md::diagrammUeberstehend(d, k.kasten.size(), k.grund, s)) return false;
         s.mitte += weg / m;
+        md::diagrammBegrenzen(d, k.kasten.size(), k.grund, s);
     }
-    md::diagrammBegrenzen(d, neu, grund, s);
     if (s.zoom != vorher.zoom || s.mitte != vorher.mitte) {
         ++s.stand;
         m_neu << d.block.blockNumber();
@@ -1039,41 +1025,73 @@ bool MarkdownViewport::diagrammSchieben(int i, const QRectF& kasten, const QText
     return true;
 }
 
+qreal MarkdownViewport::zeilenBreite(const md::DiagrammBild& d) const {
+    const QTextLayout* tl = d.block.layout();
+    return tl && tl->lineCount() > 0 ? tl->lineAt(0).width() : 0;
+}
+
+qreal MarkdownViewport::kastenHoehe(const md::DiagrammBild& d, const Kasten& k, qreal zoom) const {
+    const QTextImageFormat f = d.block.begin().fragment().charFormat().toImageFormat();
+    return md::diagrammHoehe(d, f.property(md::kDiagrammGrund).toReal(), zoom) * k.zeile.width() / f.width();
+}
+
 //  Nach dem Zoombild: der Kasten nimmt die Hoehe des Zooms an (einmal neu auslegen), und die Seite rueckt so, dass der Punkt
 //  unter dem Zeiger stehen bleibt; ganz gezeigt bestimmt sonst das Diagramm selbst, wo er im Kasten liegt.
 void MarkdownViewport::radRuhe() {
     const int i = std::exchange(m_radDiagramm, -1);
-    QRectF r;
-    QTextImageFormat f;
-    if (i < 0 || diagrammBei({}, &r, &f, i) != i) return;
+    if (const int w = std::exchange(m_radWaechst, -1); w >= 0) {
+        const md::RenderedDocument* doc = m_view ? m_view->shownDocument() : nullptr;
+        if (doc && w < doc->diagramme.size()) m_neu << doc->diagramme[w].block.blockNumber();
+        update();
+    }
+    Kasten k;
+    if (i < 0 || diagrammBei({}, &k, i) != i) return;
     const md::DiagrammBild& d = m_view->shownDocument()->diagramme[i];
     md::DiagrammSicht& s = m_view->diagrammSichten()[i];
-    const QSizeF neu(r.width(), md::diagrammHoehe(d, f.property(md::kDiagrammGrund).toReal(), s.zoom) * r.width() / f.width());
-    if (std::abs(neu.height() - r.height()) < 0.5) return;
-    const qreal grund = md::diagrammGrund(f, r.width());
-    const QPointF q = m_radZeiger - r.topLeft();
-    s.mitte = m_radPunkt - (q - QPointF(neu.width(), neu.height()) / 2) / md::diagrammBegrenzen(d, neu, grund, s);
-    const qreal m = md::diagrammBegrenzen(d, neu, grund, s);
+    const QSizeF neu(k.kasten.width(), kastenHoehe(d, k, s.zoom));
+    if (std::abs(neu.height() - k.kasten.height()) < 0.5) return;
+    s.anteil = k.anteil();
+    const QPointF q = m_radZeiger - k.kasten.topLeft();
+    s.mitte = m_radPunkt - (q - QPointF(neu.width(), neu.height()) / 2) / md::diagrammBegrenzen(d, neu, k.grund, s);
+    const qreal m = md::diagrammBegrenzen(d, neu, k.grund, s);
     ++s.stand;
     m_view->diagrammHoeheAnwenden(i);
-    m_neu << d.block.blockNumber();
-    update();
     const qreal dy = (m_radPunkt.y() - s.mitte.y()) * m + neu.height() / 2 - q.y();
     if (std::abs(dy) >= 0.5) emit ankerVerschoben(dy);
 }
 
 bool MarkdownViewport::diagrammZiehbar(QPointF p) const {
-    QRectF r;
-    QTextImageFormat f;
-    const int i = diagrammBei(p, &r, &f);
-    return i >= 0 && md::diagrammUeberstehend(m_view->shownDocument()->diagramme[i], r.size(),
-                                              md::diagrammGrund(f, r.width()), m_view->diagrammSichten().value(i));
+    Kasten k;
+    const int i = diagrammBei(p, &k);
+    if (i < 0) return false;
+    md::DiagrammSicht s = m_view->diagrammSichten().value(i);
+    s.anteil = k.anteil();
+    return md::diagrammUeberstehend(m_view->shownDocument()->diagramme[i], k.kasten.size(), k.grund, s);
+}
+
+bool MarkdownViewport::zugBeginnen(QPointF p) {
+    if (!diagrammZiehbar(p)) return false;
+    m_ziehDiagramm = diagrammBei(p, &m_ziehKasten);
+    m_ziehPunkt = p;
+    m_zug = false;
+    grabMouse();
+    setKeepMouseGrab(true);
+    return true;
+}
+
+//  Ein gezoomtes Diagramm reicht ueber die Lesespalte hinaus; der Druck dort gehoert ihm, nicht der Rolle.
+bool MarkdownViewport::contains(const QPointF& p) const {
+    return QQuickItem::contains(p) || (p.y() >= 0 && p.y() <= height() && diagrammZiehbar(p));
+}
+
+void MarkdownViewport::mousePressEvent(QMouseEvent* e) {
+    if (e->button() != Qt::LeftButton || !zugBeginnen(e->position())) e->ignore();
 }
 
 //  Der Inhalt folgt dem Zeiger, auch ueber den Kastenrand hinaus.
 bool MarkdownViewport::diagrammZiehen(QPointF p) {
     if (m_ziehDiagramm < 0) return false;
-    diagrammSchieben(m_ziehDiagramm, m_ziehKasten, m_ziehFormat, p, 0, m_ziehPunkt - p);
+    diagrammSchieben(m_ziehDiagramm, m_ziehKasten, p, 0, m_ziehPunkt - p);
     m_ziehPunkt = p;
     return true;
 }
@@ -1103,14 +1121,7 @@ bool MarkdownViewport::childMouseEventFilter(QQuickItem* item, QEvent* e) {
                 m_zug = false;
                 return true;
             }
-            if (diagrammZiehbar(p)) {
-                m_ziehDiagramm = diagrammBei(p, &m_ziehKasten, &m_ziehFormat);
-                m_ziehPunkt = p;
-                m_zug = false;
-                grabMouse();
-                setKeepMouseGrab(true);
-                return true;
-            }
+            if (zugBeginnen(p)) return true;
         }
         //  Dritter Klick: Qt zieht dann absatzweise.
         const bool dreifach = m_doppel.isValid()
@@ -1170,6 +1181,15 @@ void MarkdownViewport::setView(MarkdownView* v) {
                 << connect(v, &MarkdownView::blockChanged, this, [this](int nummer) {
                        m_neu << nummer;
                        update();
+                   })
+                << connect(v, &MarkdownView::diagramWidthChanged, this, [this] {
+                       const md::RenderedDocument* d = m_view->shownDocument();
+                       if (!d || m_revision != m_view->revision()) return;
+                       const auto& sichten = m_view->diagrammSichten();
+                       for (auto it = sichten.cbegin(); it != sichten.cend(); ++it)
+                           if (it->zoom > md::kDiagrammGezoomt && it.key() < d->diagramme.size())
+                               m_neu << d->diagramme[it.key()].block.blockNumber();
+                       if (!m_neu.isEmpty()) update();
                    });
     }
     emit viewChanged();
@@ -1266,6 +1286,7 @@ void MarkdownViewport::follow(bool erzwungen) {
     m_von = m_top - m_height;
     m_bis = m_top + 2 * m_height;
     sammle(*doc);
+    rastern();
     ++m_moves;
     emit movesChanged();
     update();
@@ -1275,6 +1296,45 @@ void MarkdownViewport::follow(bool erzwungen) {
 void MarkdownViewport::geometryChange(const QRectF& neu, const QRectF& alt) {
     QQuickItem::geometryChange(neu, alt);
     if (neu.width() != alt.width()) follow(false);
+}
+
+void MarkdownViewport::itemChange(ItemChange change, const ItemChangeData& data) {
+    QQuickItem::itemChange(change, data);
+    if (change == ItemParentHasChanged) ketteFolgen();
+    else if (change == ItemSceneChange || change == ItemDevicePixelRatioHasChanged) ursprungLesen();
+}
+
+void MarkdownViewport::ketteFolgen() {
+    for (const auto& c : std::as_const(m_kette)) disconnect(c);
+    m_kette.clear();
+    for (QQuickItem* i = parentItem(); i; i = i->parentItem())
+        m_kette << connect(i, &QQuickItem::xChanged, this, &MarkdownViewport::ursprungLesen)
+                << connect(i, &QQuickItem::yChanged, this, &MarkdownViewport::ursprungLesen)
+                << connect(i, &QQuickItem::parentChanged, this, &MarkdownViewport::ketteFolgen);
+    ursprungLesen();
+}
+
+//  Mit jeder neuen Lage der Rolle, nicht erst im Bild: dort kaeme der Versatz einen Abgleich zu spaet und kostete am Teiler
+//  auf der Grafikkarte zusaetzliche Bilder.
+void MarkdownViewport::ursprungLesen() {
+    if (!window()) return;
+    const qreal d = window()->effectiveDevicePixelRatio();
+    if (d != m_dichte) {
+        m_dichte = d;
+        emit pixelRatioChanged();
+        follow(true);
+    }
+    const QQuickItem* inhalt = parentItem();
+    const QQuickItem* rolle = inhalt ? inhalt->parentItem() : nullptr;
+    QPointF schub;
+    if (rolle) {
+        const QPointF o = rolle->mapToScene(inhalt->position()) * d;
+        const auto rest = [](qreal v) { return std::floor(v + 0.5 + 1e-6) - v; };
+        schub = QPointF(rest(o.x()), rest(o.y())) / d;
+    }
+    if (schub == m_schub) return;
+    m_schub = schub;
+    emit originShiftChanged();
 }
 
 void MarkdownViewport::updatePolish() {
@@ -1399,12 +1459,13 @@ void MarkdownViewport::diagrammVorschau(const md::RenderedDocument& doc, Abschni
     const QTextLine z = tl->lineAt(0);
     const qreal x0 = z.cursorToX(0), x1 = z.cursorToX(1);
     const qreal alt = std::abs(x1 - x0), altHoehe = bf.height() * alt / bf.width();
-    const int i = int(d - doc.diagramme.constData());
-    const md::DiagrammMass m =
-        md::diagrammMass(doc, *d, doc.textWidth() + dw, 0, m_view->diagrammSichten().value(i).zoom);
-    a.diagramm.kasten = QRectF(std::min(x0, x1) + (dw + alt - m.breite) / 2, z.y() + z.ascent() - altHoehe, m.breite,
-                               m.hoehe);
+    const qreal zoom = m_view->diagrammSichten().value(int(d - doc.diagramme.constData())).zoom;
+    const md::DiagrammMass m = md::diagrammMass(doc, *d, doc.textWidth() + dw, 0, zoom);
+    a.diagramm.kasten = md::diagrammKasten(
+        *d, QRectF(std::min(x0, x1) + (dw + alt - m.breite) / 2, z.y() + z.ascent() - altHoehe, m.breite, m.hoehe),
+        z.width() + dw, zoom, m_view->diagramWidth());
     a.diagramm.grund = m.grund;
+    a.diagramm.breite = m.breite;
     a.diagrammNr = ++m_lageNr;
     a.neuHoehe += m.hoehe - altHoehe;
 }
@@ -1575,15 +1636,35 @@ void MarkdownViewport::vorschauSammle(const md::RenderedDocument& doc) {
         const QTextFrameFormat ff = f->frameFormat();
         const QRectF r = u.abbilden(lay->frameBoundingRect(f).adjusted(ff.leftMargin(), ff.topMargin(),
                                                                        -ff.rightMargin(), -ff.bottomMargin()), true);
-        if (r.bottom() >= von && r.top() <= bis) m_flaechen.append({r.toAlignedRect(), ff.background().color()});
+        if (r.bottom() >= von && r.top() <= bis) m_flaechen.append({r, ff.background().color()});
     }
     m_von = von;
     m_bis = bis;
     m_gezeichnetDw = dw;
     m_view->setUmbruch(std::move(u));
+    rastern();   // erst jetzt liegen auch die Kaesten fuer die neue Breite
     ++m_moves;
     emit movesChanged();
     update();
+}
+
+//  Bloecke auf ganze Geraetepunkte, in Dokumentlage: gerollt aendert sich daran nichts. Codezeilen haengen wie die Kopfleiste
+//  an der gerundeten Ecke ihres Kastens.
+void MarkdownViewport::rastern() {
+    using raster::auf;
+    m_koepfeNeu = true;
+    const qreal d = m_dichte;
+    const QList<raster::Kasten>& kaesten = m_view->boxes();
+    for (Stueck& s : m_bloecke) {
+        const qreal y = s.pos.y();
+        const auto k = std::partition_point(kaesten.cbegin(), kaesten.cend(),
+                                            [&](const raster::Kasten& b) { return b.rect.bottom() <= y; });
+        const bool drin = k != kaesten.cend() && k->rect.top() <= y;
+        const int punkt = drin ? auf(k->rect.top() * d) + auf((y - k->rect.top()) * d) : auf(y * d);
+        const QTextLayout* tl = s.tl ? s.tl : s.block.layout();
+        s.schub = tl ? raster::zeilenSchub(*tl, d) : 0;
+        s.pos = {s.pos.x() + raster::kSeitSchub / d, (punkt + s.schub) / d};
+    }
 }
 
 void MarkdownViewport::rahmenLesen(const md::RenderedDocument& doc) {
@@ -1610,8 +1691,7 @@ void MarkdownViewport::sammle(const md::RenderedDocument& doc) {
         const QTextFrameFormat ff = f->frameFormat();
         const QRectF r = lay->frameBoundingRect(f).adjusted(ff.leftMargin(), ff.topMargin(), -ff.rightMargin(),
                                                              -ff.bottomMargin());
-        //  Auf ganze Pixel wie Qts Textflaeche: eine Linie bei y = 146,25 fuellt beide Zeilen statt zwei halber.
-        if (r.bottom() >= m_von && r.top() <= m_bis) m_flaechen.append({r.toAlignedRect(), ff.background().color()});
+        if (r.bottom() >= m_von && r.top() <= m_bis) m_flaechen.append({r, ff.background().color()});
     }
 
     m_bloecke.clear();
@@ -1634,8 +1714,8 @@ void MarkdownViewport::sammle(const md::RenderedDocument& doc) {
 
 namespace {
 
-// Wurzel der eigenen Zeichnung: Flaechen unten, darueber je Block ein Teil, der bleibt, solange der Block im Bereich
-// liegt. Transformknoten statt schlichter: Qts Software-Renderer kennt nur deren Lage, neue Kinder eines schlichten
+// Wurzel der eigenen Zeichnung: Code-Kaesten und Flaechen unten, darueber je Block ein Teil, der bleibt, solange der
+// Block im Bereich liegt. Transformknoten statt schlichter: Qts Software-Renderer kennt nur deren Lage, neue Kinder eines schlichten
 // zeichnete er ohne die Lage der Ansicht. Die Bildtexturen bleiben bis zum naechsten Dokument.
 // Diagramme malt ein eigener Faden in der sichtbaren Groesse; bis das Bild kommt, steht das alte verschoben bzw.
 // skaliert. Eine neue Groesse (Teiler) wird erst gemalt, wenn sie steht. Die Texturen gehen mit ihrem Teil.
@@ -1670,6 +1750,8 @@ struct DiagrammStand {
     qreal von = 0, bis = -1;   // gebauter Bereich, Ansichtslage
     //  Nur waehrend updatePaintNode, der GUI-Faden steht.
     const QHash<int, md::DiagrammSicht>* sichten = nullptr;
+    qreal raum = 0;       // siehe `MarkdownView::diagramWidth`
+    int waechst = -1;     // siehe `m_radWaechst`
     MarkdownViewport::MalStand* mal = nullptr;
 };
 
@@ -1718,6 +1800,7 @@ private:
 class Zeichnung : public QSGTransformNode {
 public:
     Zeichnung() {
+        appendChildNode(koepfe);
         appendChildNode(flaechen);
         appendChildNode(text);
     }
@@ -1736,6 +1819,7 @@ public:
         size_t diagramm = 0;           // Schluessel seiner Diagrammtextur
         QStringList formeln;           // Schluessel seiner Formeltexturen
     };
+    raster::Koepfe* koepfe = new raster::Koepfe;
     QSGTransformNode* flaechen = new QSGTransformNode;
     QSGTransformNode* text = new QSGTransformNode;
     QHash<int, Teil> teile;            // nach Blocknummer
@@ -1813,10 +1897,11 @@ void kaestchen(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, QSGNode* 
         p.end();
         tex = win->createTextureFromImage(img);
     }
+    //  Auf ganzen Geraetepunkten eine Kopie ohne Skalierung; dazwischen sprang es beim Rollen um eine Zeile.
     QSGImageNode* n = win->createImageNode();
     n->setTexture(tex);
-    n->setFiltering(QSGTexture::Linear);
-    n->setRect(lage);
+    n->setFiltering(QSGTexture::Nearest);
+    n->setRect(raster::logisch({{raster::auf(lage.x() * dpr), raster::auf(lage.y() * dpr)}, tex->textureSize()}, dpr));
     wurzel->appendChildNode(n);
 }
 
@@ -1865,18 +1950,25 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
         const qreal a = z.cursorToX(rel), e = z.cursorToX(rel + 1);
         const qreal bw = std::abs(e - a);
         const bool vorschau = vor.grund > 0;
-        const QRectF lage = vorschau ? vor.kasten.translated(pos)
-                                     : QRectF(pos.x() + qMin(a, e), 0, bw, bf.height() * bw / bf.width());
+        const int index = int(dg - rdoc.diagramme.constData());
+        md::DiagrammSicht sicht = ds.sichten ? ds.sichten->value(index) : md::DiagrammSicht{};
+        const QRectF lage = vorschau
+            ? vor.kasten.translated(pos)
+            : md::diagrammKasten(*dg, QRectF(pos.x() + qMin(a, e), 0, bw, bf.height() * bw / bf.width()), z.width(), sicht.zoom,
+                                 ds.raum);
         if (lage.isEmpty()) return;
+        sicht.anteil = (vorschau ? vor.breite : bw) / lage.width();
         const qreal dpr = win->effectiveDevicePixelRatio();
         const QSize px(qMax(1, qCeil(lage.width() * dpr - 0.01)), qMax(1, qCeil(lage.height() * dpr - 0.01)));
-        const int index = int(dg - rdoc.diagramme.constData());
         const size_t basis = qHashMulti(dg->schluessel, index);
         ds.zuletzt = basis;
         const int bau = ++ds.bau[basis];
-        const md::DiagrammSicht sicht = ds.sichten ? ds.sichten->value(index) : md::DiagrammSicht{};
-        const qreal grund = vorschau ? vor.grund * px.width() / lage.width() : md::diagrammGrund(bf, px.width());
-        const QPointF ecke = vorschau ? lage.topLeft() : QPointF(lage.x(), pos.y() + z.y() + z.ascent() - lage.height());
+        const qreal grund = vorschau || lage.width() != bw
+            ? (vorschau ? vor.grund : md::diagrammGrund(bf, bw)) * px.width() / lage.width()
+            : md::diagrammGrund(bf, px.width());
+        QPointF ecke = vorschau ? lage.topLeft() : QPointF(lage.x(), pos.y() + z.y() + z.ascent() - lage.height());
+        //  Knapp neben der ganzen Kante, sonst entscheidet das float-Rauschen je Rollstand anders.
+        ecke.setY((raster::auf(ecke.y() * dpr) + 1. / 32) / dpr);
         QSize& wunsch = ds.wunsch[basis];
         //  Zoom, Zug, das erste Bild und eine einzelne neue Groesse sofort; am Teiler und Fensterrand erst nach der
         //  Bewegung, dann meldet sie die Bloecke neu.
@@ -1897,6 +1989,10 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
                 : QRect(QPoint(), px);
         };
         const auto schluesselVon = [&](int k) { return gekachelt ? qHashMulti(basis, k) : basis; };
+        //  Kacheln mit altem Bild wechseln nur gemeinsam: zwischen zwei Sichten nebeneinander bliebe ein Streifen Grund.
+        bool wartet = false;
+        for (int k = k0; k <= k1 && !wartet; ++k)
+            wartet = ds.mal->laeuft.contains(schluesselVon(k)) && ds.texturen.value(schluesselVon(k)).tex;
         //  Erst alle fertigen Bilder uebernehmen: die Vorschau einer Kachel greift auch auf die Nachbarn zu.
         for (int k = k0; k <= k1; ++k) {
             const QRect band = bandVon(k);
@@ -1906,7 +2002,12 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
             t.bau = bau;
             t.block = block.blockNumber();
             t.gekachelt = gekachelt;
-            if (const auto f = ds.mal->fertig.find(schluessel); f != ds.mal->fertig.end()) {
+            const auto f = ds.mal->fertig.find(schluessel);
+            if (f != ds.mal->fertig.end() && t.tex && wartet) {
+                t.scharf = false;
+                continue;
+            }
+            if (f != ds.mal->fertig.end()) {
                 delete t.tex;
                 t.tex = win->createTextureFromImage(f->bild);
                 t.abbild = std::move(*f);
@@ -1914,56 +2015,53 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
                 ds.mal->fertig.erase(f);
             }
             t.scharf = t.tex && t.abbild.px == px && t.abbild.stand == sicht.stand && t.abbild.band == band;
-            if (!t.scharf && !ds.mal->laeuft.contains(schluessel)) {
+            //  Vor dem Wachsen nichts malen: das Bild waere fuer den alten Kasten und liesse im neuen einen Streifen Grund.
+            if (!t.scharf && !ds.mal->laeuft.contains(schluessel) && !(t.tex && (wartet || ds.waechst == index))) {
                 if (!t.tex || t.abbild.stand != sicht.stand || ruhig) {
                     ds.auftraege.append({schluessel, index, px, band, sicht, grund});
                     ds.mal->laeuft.insert(schluessel);
                 }
             }
         }
+        const auto flaeche = [&](const QRect& b) {
+            return QRectF(ecke + QPointF(b.topLeft()) / dpr, QSizeF(b.size()) / dpr);
+        };
         for (int k = k0; k <= k1; ++k) {
-            const QRect band = bandVon(k);
-            const DiagrammTextur& t = ds.texturen[schluesselVon(k)];
-            if (t.scharf) {
-                //  In Geraetepixeln so gross wie die Flaeche: ohne Skalierung nimmt der Software-Renderer den Kopierweg.
-                QSGImageNode* n = win->createImageNode();
-                n->setTexture(t.tex);
-                n->setFiltering(QSGTexture::Nearest);
-                n->setRect(QRectF(ecke + QPointF(band.topLeft()) / dpr, QSizeF(band.size()) / dpr));
-                wurzel->appendChildNode(n);
-                continue;
-            }
-            //  Das alte Bild auf die neue Sicht abgebildet: Texturpunkt = a0 + Kastenpunkt * f (Geraetepixel).
-            const auto abbilden = [&](const DiagrammTextur& a, QRectF* quelle) {
+            if (ds.texturen[schluesselVon(k)].scharf) continue;
+            int ende = k;
+            while (ende < k1 && !ds.texturen[schluesselVon(ende + 1)].scharf) ++ende;
+            const QRect band = bandVon(k) | bandVon(ende);
+            k = ende;
+            QSGRectangleNode* r = win->createRectangleNode();
+            r->setRect(flaeche(band));
+            r->setColor(rdoc.diagrammFarben.grund);
+            wurzel->appendChildNode(r);
+            //  Die alten Bilder auf die neue Sicht abgebildet, Grund und Bilder je einmal ueber alle unscharfen Kacheln: je
+            //  Kachel deckte der Grund der naechsten bei 1,25 eine halbe Zeile der vorigen zu. Texturpunkt = a0 +
+            //  Kastenpunkt * f (Geraetepixel). Aeltere Baue fallen danach.
+            for (const DiagrammTextur& a : std::as_const(ds.texturen)) {
+                if (!a.tex || a.basis != basis || a.bau != bau) continue;
                 const qreal f = a.abbild.m / m;
                 const QPointF a0 = (ursprung - a.abbild.ursprung) * a.abbild.m - QPointF(a.abbild.band.topLeft());
                 const QRectF q = QRectF(-a0 / f, QSizeF(a.abbild.band.size()) / f) & QRectF(band);
-                *quelle = QRectF(a0 + q.topLeft() * f, q.size() * f);
-                return q;
-            };
-            QRectF quelle;
-            const QRectF q = t.tex ? abbilden(t, &quelle) : QRectF();
-            if (q.width() < band.width() - 0.5 || q.height() < band.height() - 0.5) {
-                QSGRectangleNode* r = win->createRectangleNode();
-                r->setRect(QRectF(ecke + QPointF(band.topLeft()) / dpr, QSizeF(band.size()) / dpr));
-                r->setColor(rdoc.diagrammFarben.grund);
-                wurzel->appendChildNode(r);
-            }
-            //  Beim Zoom wandert Inhalt ueber die Kachelgrenze: auch die alten Bilder der Nachbarkacheln dieses Baus,
-            //  auf diese Kachel beschnitten (sonst ein Streifen Grund an der Grenze). Aeltere Baue fallen danach.
-            for (const DiagrammTextur& a : std::as_const(ds.texturen)) {
-                if (!a.tex || a.basis != basis || a.bau != bau) continue;
-                QRectF qa, qq;
-                if (&a == &t) qa = q, qq = quelle;
-                else qa = abbilden(a, &qq);
-                if (qa.isEmpty()) continue;
+                if (q.isEmpty()) continue;
                 QSGImageNode* n = win->createImageNode();
                 n->setTexture(a.tex);
-                n->setSourceRect(qq);
+                n->setSourceRect(QRectF(a0 + q.topLeft() * f, q.size() * f));
                 n->setFiltering(QSGTexture::Linear);
-                n->setRect(QRectF(ecke + qa.topLeft() / dpr, qa.size() / dpr));
+                n->setRect(QRectF(ecke + q.topLeft() / dpr, q.size() / dpr));
                 wurzel->appendChildNode(n);
             }
+        }
+        for (int k = k0; k <= k1; ++k) {
+            const DiagrammTextur& t = ds.texturen[schluesselVon(k)];
+            if (!t.scharf) continue;
+            //  In Geraetepixeln so gross wie die Flaeche: ohne Skalierung nimmt der Software-Renderer den Kopierweg.
+            QSGImageNode* n = win->createImageNode();
+            n->setTexture(t.tex);
+            n->setFiltering(QSGTexture::Nearest);
+            n->setRect(flaeche(t.abbild.band));
+            wurzel->appendChildNode(n);
         }
         return;
     }
@@ -2005,7 +2103,10 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
         QSGImageNode* n = win->createImageNode();
         n->setTexture(tex);
         n->setFiltering(QSGTexture::Linear);
-        n->setRect(QRectF(pos.x() + qMin(a, e), pos.y() + z.y() + z.ascent() - h, w, h));
+        const qreal dpr = win->effectiveDevicePixelRatio();
+        const qreal schub = MarkdownView::eigeneToenung() ? raster::kKantenSchub / dpr : 0;
+        n->setRect(raster::logisch(raster::flaeche({pos.x() + qMin(a, e), pos.y() + z.y() + z.ascent() - h, w, h}, dpr), dpr)
+                       .translated(schub, schub));
         wurzel->appendChildNode(n);
     }
 }
@@ -2013,8 +2114,24 @@ void bild(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand&
 // Ein Block samt Markierung, Aufzaehlungszeichen, Hochgestelltem und Bildern.
 QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, DiagrammStand& ds, const md::RenderedDocument& doc,
                        const QTextBlock& block, QTextLayout* tl, QPointF pos, int von, int bis, int erste, int anzahl,
-                       const QColor& selFarbe, int renderType, const DiagrammVorschau& vor) {
+                       const QColor& selFarbe, int renderType, const DiagrammVorschau& vor, qreal schub) {
     auto* knoten = new QSGTransformNode;
+    const qreal d = win->effectiveDevicePixelRatio();
+    const QPointF ohneSchub = pos - QPointF(0, schub / d);   // nur die Grundlinien sind versetzt
+    //  Toenungen und Markierung auf dem Raster; `r` ab der Lage des Blocks.
+    raster::Flaechen* sammel = nullptr;
+    const auto flaeche = [&](const QRectF& r, const QColor& farbe) {
+        const QRect g = raster::flaeche(r.translated(ohneSchub), d);
+        if (MarkdownView::eigeneToenung()) {
+            if (!sammel) sammel = new raster::Flaechen(win, d);
+            sammel->dazu(g, farbe);
+            return;
+        }
+        QSGRectangleNode* n = win->createRectangleNode();
+        n->setRect(raster::logisch(g, d));
+        n->setColor(farbe);
+        knoten->appendChildNode(n);
+    };
     QSGTextNode* text = win->createTextNode();
     text->setColor(doc.text);
     text->setRenderType(QSGTextNode::RenderType(renderType));
@@ -2023,27 +2140,18 @@ QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, D
         const QTextFragment frag = it.fragment();
         const QTextCharFormat cf = frag.charFormat();
         if (cf.isImageFormat()) {
-            bild(win, bilder, ds, knoten, pos, tl, frag, block, doc, vor);
+            bild(win, bilder, ds, knoten, ohneSchub, tl, frag, block, doc, vor);
             continue;
         }
         const int lage = cf.verticalAlignment();
         if (lage == QTextCharFormat::AlignSuperScript || lage == QTextCharFormat::AlignSubScript) hochtief << frag;
     }
     const int ende = anzahl < 0 ? tl->lineCount() : erste + anzahl;
-    //  Toenungen (`eigeneToenung`) als Bild mit Alphakanal: Qts deckende Flaechen zerstueckelten je Bild die verdeckte
-    //  Region aller Knoten darunter. Lage wie Qts: Breite des Glyphenlaufs, Hoehe der Zeile, nach aussen
-    //  gerundet (pixelgleich geprueft).
+    //  Toenungen selbst (`eigeneToenung`): Qts deckende Flaechen zerstueckelten je Bild die verdeckte Region aller Knoten
+    //  darunter. Lage wie Qts: Breite des Glyphenlaufs, Hoehe der Zeile.
     for (const QTextLayout::FormatRange& r : tl->formats()) {
         const QRgb hinten = r.format.property(md::kHintergrund).toUInt();
         if (!qAlpha(hinten)) continue;
-        QSGTexture*& tex = bilder[QStringLiteral("\x01hinten ") + QString::number(hinten)];
-        //  Das zweite, durchsichtige Pixel haelt den Alphakanal: ganz deckend machte Qt die Textur deckend.
-        if (!tex) {
-            QImage punkt(2, 1, QImage::Format_ARGB32_Premultiplied);
-            punkt.fill(Qt::transparent);
-            punkt.setPixelColor(0, 0, QColor::fromRgba(hinten));
-            tex = win->createTextureFromImage(punkt, QQuickWindow::TextureHasAlphaChannel);
-        }
         for (int i = erste; i < ende; ++i) {
             const QTextLine z = tl->lineAt(i);
             const int a = qMax(r.start, z.textStart());
@@ -2051,11 +2159,7 @@ QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, D
             if (e <= a) continue;
             for (const QGlyphRun& lauf : z.glyphRuns(a, e - a)) {
                 const QRectF b = lauf.boundingRect();
-                QSGImageNode* n = win->createImageNode();
-                n->setTexture(tex);
-                n->setSourceRect(QRectF(0, 0, 1, 1));
-                n->setRect(QRectF(pos.x() + b.left(), pos.y() + z.y(), b.width(), z.height()).toAlignedRect());
-                knoten->appendChildNode(n);
+                flaeche(QRectF(b.left(), z.y(), b.width(), z.height()), QColor::fromRgba(hinten));
             }
         }
     }
@@ -2077,24 +2181,18 @@ QSGTransformNode* teil(QQuickWindow* win, QHash<QString, QSGTexture*>& bilder, D
                     links = qMin(links, lage[g].x());
                     rechts = qMax(rechts, lage[g].x() + vor[g].x());
                 }
-                //  Kanten auf Geraetepixel: zwei Laeufe teilen sich dann eine Kante, statt an einer halben Spalte beide
-                //  durchscheinend zu mischen (dunkle Naht vor und nach Inline-Code).
-                const qreal dpr = win->effectiveDevicePixelRatio();
-                const auto raster = [dpr](qreal v) { return std::round(v * dpr) / dpr; };
-                const qreal l = raster(pos.x() + links), r = raster(pos.x() + rechts);
-                const qreal o = raster(pos.y() + z.y()), u = raster(pos.y() + z.y() + z.height());
-                QSGRectangleNode* n = win->createRectangleNode();
-                n->setRect(QRectF(l, o, r - l, u - o));
-                n->setColor(selFarbe);
-                knoten->appendChildNode(n);
+                //  Auf dem Raster teilen sich zwei Laeufe eine Kante, statt an einer halben Spalte beide durchscheinend zu
+                //  mischen (dunkle Naht vor und nach Inline-Code).
+                flaeche(QRectF(links, z.y(), rechts - links, z.height()), selFarbe);
             }
         }
     }
+    if (sammel) knoten->appendChildNode(sammel);
     text->addTextLayout(pos, tl, -1, -1, erste, anzahl);
     if (block.textList()) {
         const auto marke = block.blockFormat().marker();
         if (marke == QTextBlockFormat::MarkerType::NoMarker) listenMarke(text, block, tl, pos, doc.text);
-        else kaestchen(win, bilder, knoten, block, tl, pos, doc, MarkdownView::taskDone(block));
+        else kaestchen(win, bilder, knoten, block, tl, ohneSchub, doc, MarkdownView::taskDone(block));
     }
     for (const QTextFragment& frag : std::as_const(hochtief)) hochTief(text, pos, tl, frag, block.position(), doc);
     knoten->appendChildNode(text);
@@ -2112,6 +2210,7 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
     auto* w = old ? static_cast<Zeichnung*>(old) : new Zeichnung;
     //  Neues Dokument, neue Breite oder Farben: alle Teile neu, die Texturen nur mit dem Dokument.
     if (w->revision != m_revision || w->stand != m_stand) {
+        m_koepfeNeu = true;
         if (w->revision != m_revision) {
             qDeleteAll(w->bilder);
             w->bilder.clear();
@@ -2129,14 +2228,28 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->flaechen->removeChildNode(k);
         delete k;
     }
-    //  Rechteckknoten: eigene Geometrie liesse der Software-Renderer still weg.
+    const qreal d = window()->effectiveDevicePixelRatio();
+    raster::Flaechen* sammel = nullptr;
     for (const auto& [r, farbe] : std::as_const(m_flaechen)) {
+        const QRect g = raster::strich(r, d);
+        if (MarkdownView::eigeneToenung()) {
+            if (!sammel) sammel = new raster::Flaechen(window(), d);
+            sammel->dazu(g, farbe);
+            continue;
+        }
         QSGRectangleNode* n = window()->createRectangleNode();
-        n->setRect(r);
+        n->setRect(raster::logisch(g, d));
         n->setColor(farbe);
         w->flaechen->appendChildNode(n);
     }
+    //  Erst gefuellt einhaengen: der Software-Renderer liest den Rahmen eines Knotens genau dabei.
+    if (sammel) w->flaechen->appendChildNode(sammel);
+    if (m_boxFill.isValid() && std::exchange(m_koepfeNeu, false))
+        w->koepfe->setze(window(), m_view->boxes(), m_von, m_bis, {m_boxFill, m_boxHead, m_boxLine, m_boxText, m_boxFont},
+                         m_renderType, MarkdownView::eigeneToenung());
     w->diagramme.sichten = &m_view->diagrammSichten();
+    w->diagramme.raum = m_view->diagramWidth();
+    w->diagramme.waechst = m_radWaechst;
     w->diagramme.mal = &m_mal;
     //  Neuer Bereich: Diagramme, von denen nur ein Teil gemalt ist, bauen neu und malen den Teil des neuen Bereichs.
     if (w->diagramme.von != m_von || w->diagramme.bis != m_bis) {
@@ -2218,7 +2331,7 @@ QSGNode* MarkdownViewport::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
         w->diagramme.zuletzt = 0;
         w->diagramme.formelnZuletzt.clear();
         QSGTransformNode* k = teil(window(), w->bilder, w->diagramme, *doc, s.block, tl, s.pos, von, bis, erste, anzahl, m_selFarbe,
-                                   m_renderType, s.diagramm);
+                                   m_renderType, s.diagramm, s.schub);
         w->text->appendChildNode(k);
         if (zeilen.isEmpty()) zeilen = zeilenLage(*tl, erste, anzahl);
         w->teile.insert(s.nummer, {k, von, bis, erste, anzahl, tl, s.lage, s.pos, s.pos, std::move(zeilen),

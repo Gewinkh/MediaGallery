@@ -24,27 +24,26 @@
 
 #include "core/PdfVorschau.h"
 #include "editor/MarkdownPdf.h"
+#include "editor/MarkdownRaster.h"
 #include "editor/MarkdownRender.h"
 
 
 // MarkdownView - gerenderte Markdown-Ansicht je Kachel: baut das Dokument im Arbeitsfaden, schreibt nie.
 namespace mg::editor {
 
-// Nur die Kaesten im Sichtfenster: ein Kasten sind rund 25 QML-Objekte.
+// Nur die Kaesten im Sichtfenster: je Kasten ein Kopierknopf in QML, den Rest zeichnet `MarkdownViewport`.
 class MarkdownCodeBoxes : public QAbstractListModel {
     Q_OBJECT
 public:
-    struct Box {
-        QRectF rect;
-        QString language;
-    };
-    enum Role { IndexRole = Qt::UserRole + 1, XRole, YRole, WidthRole, HeightRole, HeaderRole, LanguageRole };
+    using Box = raster::Kasten;
+    enum Role { IndexRole = Qt::UserRole + 1, XRole, YRole, WidthRole, HeaderRole };
 
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    const QList<Box>& boxes() const { return m_boxes; }
     void setBoxes(QList<Box> boxes, bool neu);
     void setViewport(qreal top, qreal height);
 
@@ -79,6 +78,7 @@ private:
 struct DiagrammVorschau {
     QRectF kasten;
     qreal grund = 0;
+    qreal breite = 0;   // Platz in der Textzeile, siehe `md::DiagrammSicht::anteil`
 };
 
 class MarkdownView : public QObject {
@@ -101,6 +101,8 @@ class MarkdownView : public QObject {
     //  Breite neben dem Inhaltsverzeichnis, 0 = kein Platz dafuer. Erst der Arbeitsfaden kennt die Ueberschriften und
     //  waehlt damit zwischen beiden Breiten; so legt das Oeffnen nicht ein zweites Mal aus.
     Q_PROPERTY(qreal tocTargetWidth READ tocTargetWidth WRITE setTocTargetWidth NOTIFY targetWidthChanged)
+    //  Platz fuer ein gezoomtes Diagramm: die Fensterbreite neben dem Verzeichnis, meist mehr als die Lesespalte.
+    Q_PROPERTY(qreal diagramWidth READ diagramWidth WRITE setDiagramWidth NOTIFY diagramWidthChanged)
     Q_PROPERTY(bool hasToc READ hasToc NOTIFY stateChanged)
     //  Hoehe des alten Dokuments, solange beim Einhaengen getauscht wird: die Rolle kappt ihren Stand sonst am Platzhalter.
     Q_PROPERTY(qreal haltHoehe READ haltHoehe NOTIFY haltHoeheChanged)
@@ -122,6 +124,8 @@ public:
     int  revision() const { return m_revision; }
     QVariantList codeBlocks() const;
     QAbstractItemModel* codeBoxes() { return &m_boxes; }
+    //  Alle Kaesten, in der Breitenvorschau schon auf die neue Lage abgebildet.
+    const QList<raster::Kasten>& boxes() const { return m_boxes.boxes(); }
     const QList<md::TableGrid>& tableGrids() const { return m_grids; }
     //  Zitatbalken in Dokumentlage, nach Oberkante aufsteigend.
     const QList<md::QuoteBar>& quoteBars() const { return m_balken; }
@@ -139,6 +143,8 @@ public:
     qreal layoutWidth() const { return m_layoutWidth; }
     qreal tocTargetWidth() const { return m_tocTargetWidth; }
     void setTocTargetWidth(qreal w);
+    qreal diagramWidth() const { return m_diagramWidth; }
+    void setDiagramWidth(qreal w);
     bool hasToc() const { return m_ready && m_ownDoc && md::hatVerzeichnis(*m_ownDoc); }
     //  Legt im GUI-Faden neu aus; fuer kleine Dokumente. Grosse gehen ueber `relayout`.
     void setLayoutWidth(qreal w);
@@ -185,6 +191,7 @@ signals:
     void decorationsChanged();
     void exportingChanged();
     void targetWidthChanged();
+    void diagramWidthChanged();
     void layoutWidthChanged();
     void umbruchChanged();
     void haltHoeheChanged();
@@ -209,6 +216,7 @@ private:
     qreal m_targetWidth = 0;
     qreal m_layoutWidth = 0;
     qreal m_tocTargetWidth = 0;
+    qreal m_diagramWidth = 0;
     UmbruchVorschau m_umbruch;
     qreal m_haltHoehe = 0;
     MarkdownCodeBoxes m_boxes;
@@ -282,6 +290,7 @@ signals:
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
+    void itemChange(ItemChange change, const ItemChangeData& data) override;
 
 private:
     QPointer<MarkdownView> m_view;
@@ -312,6 +321,18 @@ class MarkdownViewport : public QQuickItem {
     Q_PROPERTY(qreal viewHeight READ viewHeight WRITE setViewHeight NOTIFY viewportChanged)
     Q_PROPERTY(int moves READ moves NOTIFY movesChanged)
     Q_PROPERTY(int blockCount READ blockCount NOTIFY movesChanged)
+    //  Geraetepunkte je logischem Pixel, bindbar.
+    Q_PROPERTY(qreal pixelRatio READ pixelRatio NOTIFY pixelRatioChanged)
+    //  Um so viel verschoben liegt der Inhalt der Rolle auf ganzen Geraetepunkten.
+    Q_PROPERTY(QPointF originShift READ originShift NOTIFY originShiftChanged)
+    //  `raster::kKantenSchub` in logischen Pixeln fuer QML-Teile, auf der Grafikkarte 0.
+    Q_PROPERTY(qreal itemNudge READ itemNudge NOTIFY pixelRatioChanged)
+    //  Aussehen der Code-Kaesten; ohne `boxFill` zeichnet sie niemand.
+    Q_PROPERTY(QColor boxFill MEMBER m_boxFill NOTIFY boxStyleChanged)
+    Q_PROPERTY(QColor boxHead MEMBER m_boxHead NOTIFY boxStyleChanged)
+    Q_PROPERTY(QColor boxLine MEMBER m_boxLine NOTIFY boxStyleChanged)
+    Q_PROPERTY(QColor boxText MEMBER m_boxText NOTIFY boxStyleChanged)
+    Q_PROPERTY(QFont boxFont MEMBER m_boxFont NOTIFY boxStyleChanged)
 
 public:
     explicit MarkdownViewport(QQuickItem* parent = nullptr);
@@ -325,8 +346,12 @@ public:
     void  setViewTop(qreal v);
     qreal viewHeight() const { return m_height; }
     void  setViewHeight(qreal v);
+    bool contains(const QPointF& p) const override;
     int moves() const { return m_moves; }
     int blockCount() const { return int(m_bloecke.size()); }
+    qreal pixelRatio() const { return m_dichte; }
+    QPointF originShift() const { return m_schub; }
+    qreal itemNudge() const { return MarkdownView::eigeneToenung() ? raster::kKantenSchub / m_dichte : 0; }
     //  Nach einem neuen Dokument: um wie viel die Zeile, die oben stand, jetzt tiefer liegt; die Rolle gleicht es aus.
     //  0, solange die Vorschau weiterlaeuft. Liest den Anker nur einmal.
     Q_INVOKABLE qreal ankerVersatz();
@@ -372,13 +397,18 @@ signals:
     void movesChanged();
     //  Die Vorschau endet ohne neues Dokument (Breite zurueck): die Rolle verschiebt um `dy`.
     void ankerVerschoben(qreal dy);
+    void pixelRatioChanged();
+    void originShiftChanged();
+    void boxStyleChanged();
 
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
     bool childMouseEventFilter(QQuickItem* item, QEvent* e) override;
+    void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;
     void geometryChange(const QRectF& neu, const QRectF& alt) override;
+    void itemChange(ItemChange change, const ItemChangeData& data) override;
     void updatePolish() override;
 
 private slots:
@@ -392,6 +422,7 @@ private:
         QTextLayout* tl = nullptr;   // Vorschau; sonst das Blocklayout
         quint64 lage = 0;            // Nummer des Vorschau-Layouts: ein gebauter Teil passt nur zu genau diesem
         DiagrammVorschau diagramm{};
+        qreal schub = 0;             // in `pos` enthaltener `raster::zeilenSchub`, Geraetepunkte
     };
     //  Breitenvorschau: Abschnitte um den Anker, fuer die neue Breite gebrochen. Ein Abschnitt ist ein Block, eine
     //  Tabellenzeile, deren Spalten mitfliessen, oder eine ganze starre Tabelle; Bilder und feste Zeilen ruecken nur.
@@ -447,6 +478,12 @@ private:
     QList<Stueck> m_bloecke;
     QList<QTextFrame*> m_rahmen;  // Rahmen mit Hintergrund: Linien, Zitate, Details
     QList<std::pair<QRectF, QColor>> m_flaechen;
+    qreal m_dichte = 1;
+    QPointF m_schub;
+    QList<QMetaObject::Connection> m_kette;   // Lage aller Vorfahren: der Teiler verschiebt die rechte Haelfte
+    QColor m_boxFill, m_boxHead, m_boxLine, m_boxText;
+    QFont m_boxFont;
+    bool m_koepfeNeu = true;                  // Kaesten liegen anders oder sehen anders aus, auch je Schritt der Vorschau
     int m_selVon = 0;
     int m_selBis = 0;
     QColor m_selFarbe;
@@ -462,25 +499,36 @@ private:
 
     //  Zoom per Rad: Diagramm, Diagrammpunkt unter dem Zeiger und Zeiger der letzten Rastung.
     int m_radDiagramm = -1;
+    int m_radWaechst = -1;     // Diagramm, dessen Kasten nach dem naechsten Bild eine neue Hoehe bekommt
     QMetaObject::Connection m_radBild;
     QPointF m_radPunkt, m_radZeiger;
 
+    struct Kasten {
+        QRectF zeile, kasten;   // Platz im Text und gezeigter Kasten, Ansichtslage
+        qreal grund = 0;
+        qreal anteil() const { return zeile.width() / kasten.width(); }
+    };
     int m_ziehDiagramm = -1;
-    QRectF m_ziehKasten;
-    QTextImageFormat m_ziehFormat;
+    Kasten m_ziehKasten;
     QPointF m_ziehPunkt;
 
     QTextBlock kaestchenBei(QPointF p) const;
-    //  Kasten in Ansichtslage und Platzhalter des Diagramms unter `p`; -1 ohne.
-    int diagrammBei(QPointF p, QRectF* kasten = nullptr, QTextImageFormat* f = nullptr, int nur = -1) const;
+    //  Das Diagramm unter `p`; -1 ohne.
+    int diagrammBei(QPointF p, Kasten* kasten = nullptr, int nur = -1) const;
+    qreal zeilenBreite(const md::DiagrammBild& d) const;
+    qreal kastenHoehe(const md::DiagrammBild& d, const Kasten& k, qreal zoom) const;
+    bool zugBeginnen(QPointF p);
     bool diagrammZiehen(QPointF p);
-    bool diagrammSchieben(int i, const QRectF& kasten, const QTextImageFormat& f, QPointF p, qreal stufen, QPointF weg);
+    bool diagrammSchieben(int i, const Kasten& k, QPointF p, qreal stufen, QPointF weg);
     void radRuhe();
 
     int naechsteStelle(QPointF p) const;
     void follow(bool erzwungen);
     void sammle(const md::RenderedDocument& doc);
     void rahmenLesen(const md::RenderedDocument& doc);
+    void rastern();
+    void ketteFolgen();
+    void ursprungLesen();
     bool vorschau() const;
     void vorschauSammle(const md::RenderedDocument& doc);
     Abschnitt abschnitt(const md::RenderedDocument& doc, const QTextBlock& b, qreal dw);

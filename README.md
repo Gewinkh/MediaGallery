@@ -150,9 +150,9 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Fix**: **Moving files**: Files open in an editor are now closed before moving. If there are unsaved changes, the file stays in place and is identified, preventing edits from being lost or left in the old folder.
-- **Fix**: **Make document searchable**: Opening another PDF or closing the document now cancels an ongoing search operation. This prevents other PDFs from being deleted or modified.
-- **Fix**: **PDF pages**: Failed page changes or undo operations, for example due to a full disk, no longer risk losing the PDF or its notes. The app reports the failure and keeps the backup next to the PDF until all changes are safely written. Text entered just before closing is also preserved.
+- **Fix**: **Mouse wheel**: Fine-grained mouse wheels now scroll at a constant speed without sudden jumps or acceleration. In the gallery, text editor and formatted Markdown, one wheel notch moves about 12 % of the view in small steps instead of jumping by half a page. Touchpad scrolling is unchanged.
+- **Fix**: **Mermaid zoom**: Zoomed diagrams now use the full panel width, and thin dark lines no longer appear across tall diagrams while zooming.
+- **Fix**: **Formatted Markdown**: On displays scaled to 125 % or 150 %, table lines, code frames, quotes and checkboxes now keep their thickness and position while scrolling.
 
 ---
 

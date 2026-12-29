@@ -138,7 +138,7 @@ struct TableGrid {
 };
 TableGrid tableGrid(const RenderedDocument& doc, QTextTable* table);
 QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qreal pad);
-// Die Linienrechtecke aller Tabellen, die [von, bis) beruehren; `grids` von oben nach unten. In `kopf` (Farbe
+// Die ungerundeten Linienrechtecke aller Tabellen, die [von, bis) beruehren; `grids` von oben nach unten. In `kopf` (Farbe
 // `tableHead`) schlank die Linie unter dem Kopf, voll die Kopfflaeche; ohne `kopf` faellt beides weg bzw. in `out`.
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf = nullptr);
 
@@ -150,11 +150,16 @@ QImage formelBild(const FormelBild& f, qreal massstab);
 
 const DiagrammBild* diagrammZu(const RenderedDocument& doc, const QString& name);
 QRectF diagrammLage(const RenderedDocument& doc, const DiagrammBild& d);
+// Gezoomt so breit wie das Fenster (`raum`), mittig um die Zeile; in Listen, Zitaten und Hinweisen nur wie deren Zeile.
+QRectF diagrammKasten(const DiagrammBild& d, const QRectF& zeile, qreal zeilenBreite, qreal zoom, qreal raum);
 // Zoom relativ zum Grundmassstab, Mitte in Diagrammeinheiten (negativ: oben links); `stand` loest das Neumalen aus.
+inline constexpr qreal kDiagrammGezoomt = 1.001;
 struct DiagrammSicht {
     qreal zoom = 1;
     QPointF mitte{-1, -1};
     int stand = 0;
+    //  Zeile zu Kasten: begrenzt wird an der Zeile, sonst spraenge der Punkt unter dem Zeiger beim Verbreitern.
+    qreal anteil = 1;
 };
 inline constexpr int kDiagrammGrund = QTextFormat::UserProperty + 3;
 qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite);

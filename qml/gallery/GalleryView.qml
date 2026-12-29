@@ -1343,7 +1343,7 @@ Rectangle {
             //  Dieselbe Schrittweite wie beim gewöhnlichen Scrollen, aber OHNE
             //  Animation: während eines Zuges soll die Ansicht dem Rad direkt
             //  folgen und nicht nachschwingen.
-            const step = gridWheel.distance(angleDeltaY, 0, gridWheel.notchSize())
+            const step = gridWheel.distance(angleDeltaY, 0, gridWheel.notchSize()) * gridWheel.wheelShare
             grid.contentY = root.clampContentY(grid.contentY - step)
             const f = root.folderAtPoint(galleryDrop.lastX, galleryDrop.lastY)
             if (f !== root.hoverFolder) root.hoverFolder = f
@@ -1521,6 +1521,7 @@ Rectangle {
         id: gridWheel
         flickable: grid
         parent: root
+        smallSteps: true
         edgeSpeed: galleryDrop.autoDir * galleryDrop.autoSpeed
         onEdgeMoved: galleryDrop.edgeMoved()
         intercept: function(wheel) {

@@ -97,14 +97,19 @@ could, and on the external screen the desktop then shows only every second refre
 instead of up to 130 frames per second). The app does not keep the processor fast on purpose.
 Workaround: the *Performance* power profile, or OpenGL or Vulkan in *Settings ▸ General*.
 
-**Scrolling slowly with the mouse wheel takes more processor time than it used to.**
-Why: slow notches now flow into each other, so the app also draws during the pauses in
-which the view used to stand still. Measured in software mode on the laptop's 144 Hz
-screen with the *Balanced* power profile, in percent of one processor core: with notches
-300 ms apart the gallery went from 37 to 52 % and the text editor from 42 to 59 %, with
-notches 200 ms apart from 51 to 53 % and from 58 to 61 %. This is the deliberate price of
-the smoother motion; when nothing moves, the app uses no more than before.
-Workaround: none in the app.
+**When the desktop shows fewer frames than the screen could, a mouse wheel notch moves PDFs, tables, HTML pages and lists in larger steps.**
+Why: a notch covers its distance in 0.12 s at constant speed. If the desktop delivers only
+every second or third refresh, as seen on an external 144 Hz screen (about 45 frames per
+second), one notch over a full-height window shows about 60 pixels per frame, at most about
+140, instead of about 20 on the laptop's screen. The app cannot make the desktop deliver
+more frames, and a longer motion would let the view lag behind the wheel.
+The gallery, the text editor and formatted Markdown move a quarter of that per notch, so their steps are a quarter as large.
+Workaround: a lower *Scroll speed* in *Settings ▸ View* makes every step smaller.
+
+**Turned slowly, one notch at a time, the view stands still between the notches.**
+Why: each notch ends after 0.12 s and is not stretched towards the next one. Stretching cost
+processor time during the pauses and gave no visible benefit.
+Workaround: none needed; a faster turn runs without a stop.
 
 **On Linux, videos are decoded by the processor, not the graphics card.**
 Why: on laptops with two graphics chips the graphics card's decoder could hang
@@ -776,8 +781,8 @@ the map grows to two sides instead of Mermaid's free radial arrangement. A diagr
 **A wide Mermaid diagram shows only a part, and its first appearance takes a moment.**
 Why: a diagram wider than the text shrinks to at most three quarters of its size
 so its labels stay readable; the rest is reached by dragging it or by zooming out
-with `Ctrl+wheel`. Zooming in grows the diagram's frame up to 640 pixels high and
-moves the text below it; the zoom is forgotten when another file opens. The picture
+with `Ctrl+wheel`. Zooming in widens the diagram's frame to the panel, grows it up to
+640 pixels high and moves the text below it; the zoom is forgotten when another file opens. The picture
 is drawn when it first scrolls into view (about 10 ms once) and kept, about
 4 MB for a full-width diagram, until the file is closed; each zoom or
 drag step draws it again. While the
@@ -791,6 +796,13 @@ Code blocks are not affected. Starting inside a quote and dragging out of it sel
 **Selected text next to sub- or superscript keeps its colour.**
 In a paragraph that contains sub- or superscript (also footnote marks), a selection shows its background as usual, but links and code inside it keep their colour instead of switching to the selection's text colour.
 Why: the app shifts sub- and superscript itself, and the text layer it draws with would otherwise paint the selected characters a second time at the baseline.
+
+**After dragging the divider or the window edge, text and boxes can shift by one screen pixel.**
+On displays with a scale such as 125 % or 150 %, the finished layout sits a fraction of a
+pixel away from the preview shown while dragging, and each part is put on whole screen pixels.
+It happens once when you let go, not while scrolling; at 100 % nothing moves. In files more
+than a million pixels tall (roughly 40,000 lines) the lower edge of the copy icon can also be one pixel
+higher or lower; clicking it works as usual.
 
 **HTML inside Markdown is only partly understood.**
 Why: formatting tags work (bold, italic, code, keys, sub- and superscript, line

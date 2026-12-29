@@ -1092,6 +1092,16 @@ QRectF diagrammLage(const RenderedDocument& doc, const DiagrammBild& d) {
     return {pos.x() + std::min(a, e), pos.y() + z.y() + z.ascent() - h, w, h};
 }
 
+QRectF diagrammKasten(const DiagrammBild& d, const QRectF& zeile, qreal zeilenBreite, qreal zoom, qreal raum) {
+    if (zoom <= kDiagrammGezoomt) return zeile;
+    const QTextBlockFormat bf = d.block.blockFormat();
+    const bool frei = bf.indent() == 0 && bf.leftMargin() == 0 && bf.rightMargin() == 0 && !d.block.textList()
+                      && d.block.document()->frameAt(d.block.position()) == d.block.document()->rootFrame();
+    //  In Viererschritten: auch bei 1,25 oder 1,75 bleiben Kante und Breite auf ganzen Geraetepixeln.
+    const qreal rand = 4 * std::floor(((frei ? std::max(zeilenBreite, raum) : zeilenBreite) - zeile.width()) / 8);
+    return rand > 0 ? zeile.adjusted(-rand, 0, rand, 0) : zeile;
+}
+
 qreal diagrammGrund(const QTextImageFormat& f, qreal kastenBreite) {
     return f.width() > 0 ? f.property(kDiagrammGrund).toReal() * kastenBreite / f.width() : 0;
 }
@@ -1140,14 +1150,14 @@ qreal diagrammBegrenzen(const DiagrammBild& d, QSizeF kasten, qreal grund, Diagr
         if (sicht >= g) return g / 2;
         return std::clamp(mitte < 0 ? sicht / 2 : mitte, sicht / 2, g - sicht / 2);
     };
-    s.mitte = {achse(s.mitte.x(), kasten.width() / m, gw), achse(s.mitte.y(), kasten.height() / m, gh)};
+    s.mitte = {achse(s.mitte.x(), kasten.width() * s.anteil / m, gw), achse(s.mitte.y(), kasten.height() / m, gh)};
     return m;
 }
 
 bool diagrammUeberstehend(const DiagrammBild& d, QSizeF kasten, qreal grund, const DiagrammSicht& s) {
     DiagrammSicht k = s;
     const qreal m = diagrammBegrenzen(d, kasten, grund, k);
-    return std::ceil(d.diagramm.groesse.width()) * m > kasten.width() + 0.5
+    return std::ceil(d.diagramm.groesse.width()) * m > kasten.width() * s.anteil + 0.5
            || std::ceil(d.diagramm.groesse.height()) * m > kasten.height() + 0.5;
 }
 
@@ -1644,9 +1654,6 @@ QList<qreal> gridCols(const QList<qreal>& links, const QList<qreal>& inhalt, qre
 }
 
 void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF>& out, QList<QRectF>* kopf) {
-    //  Die Pixelzeile, deren Mitte die Linie trifft - wie die Grafikkarte. Halbe Lagen zeichnete der Software-Renderer
-    //  sonst verwaschen ueber zwei Zeilen.
-    const auto pixel = [](qreal v) { return std::ceil(v - 0.5); };
     const auto anfang = std::partition_point(grids.cbegin(), grids.cend(), [&](const TableGrid& g) {
         return !g.rows.isEmpty() && g.rows.last() + kTableLine <= von;
     });
@@ -1654,25 +1661,24 @@ void gridLines(const QList<TableGrid>& grids, qreal von, qreal bis, QList<QRectF
         const TableGrid& g = *it;
         if (g.rows.size() < 2 || g.cols.size() < 2) continue;
         if (g.rows.first() >= bis) break;
-        const qreal links = pixel(g.cols.first());
-        const qreal breite = pixel(g.cols.last()) + kTableLine - links;
+        const qreal links = g.cols.first();
+        const qreal breite = g.cols.last() + kTableLine - links;
         const auto r0 = std::lower_bound(g.rows.cbegin(), g.rows.cend(), von - kTableLine);
         const auto r1 = std::lower_bound(r0, g.rows.cend(), bis);
         const auto unterKopf = g.rows.cbegin() + 1;
         for (auto r = r0; r != r1; ++r) {
             if (g.slim && r < unterKopf) continue;   // schlank ohne Linie ueber dem Kopf
-            (g.slim && r == unterKopf && kopf ? *kopf : out).append(QRectF(links, pixel(*r), breite, kTableLine));
+            (g.slim && r == unterKopf && kopf ? *kopf : out).append(QRectF(links, *r, breite, kTableLine));
         }
         if (!g.slim && kopf && g.rows[1] > von && g.rows[0] < bis) {
-            const qreal oben = pixel(g.rows[0]) + kTableLine;
-            kopf->append(QRectF(links + kTableLine, oben, breite - 2 * kTableLine, pixel(g.rows[1]) - oben));
+            const qreal oben = g.rows[0] + kTableLine;
+            kopf->append(QRectF(links + kTableLine, oben, breite - 2 * kTableLine, g.rows[1] - oben));
         }
         if (g.slim) continue;
-        //  Senkrechte nur ueber den beruehrten Teil: eine lange Tabelle reicht weit ueber das Fenster hinaus. Auf ganze
-        //  Pixel nach aussen gekappt, die Kante liegt ausserhalb des Sichtbaren (`MarkdownGrid` zeichnet sie dann als Bild).
-        const qreal oben = qMax(pixel(g.rows.first()), std::floor(von));
-        const qreal ende = qMin(pixel(g.rows.last()) + kTableLine, std::ceil(bis));
-        for (const qreal x : g.cols) out.append(QRectF(pixel(x), oben, kTableLine, ende - oben));
+        //  Senkrechte nur ueber den beruehrten Teil: eine lange Tabelle reicht weit ueber das Fenster hinaus.
+        const qreal oben = qMax(g.rows.first(), von);
+        const qreal ende = qMin(g.rows.last() + kTableLine, bis);
+        for (const qreal x : g.cols) out.append(QRectF(x, oben, kTableLine, ende - oben));
     }
 }
 

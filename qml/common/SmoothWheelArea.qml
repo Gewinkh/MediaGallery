@@ -11,6 +11,8 @@ MouseArea {
     property real stepFactor: 0.45
     //  Feste Strecke je Rastung statt eines Anteils der Sicht; das Touchpad rollt dann 1:1.
     property real stepPixels: 0
+    property bool smallSteps: false   // nur das Rad: die Strecke bestimmt den Schritt je Bild, nicht die Dauer
+    readonly property real wheelShare: wheelArea.smallSteps ? 0.25 : 1
 
     //  Anteil der Sichtbreite fuer die zweite Achse (Umschalt, Querrad, Touchpad seitlich); 0 = keine.
     property real crossFactor: 0
@@ -38,8 +40,7 @@ MouseArea {
     //  Horizontal gilt „Rad hoch = nach rechts", wie in Browsern und Editoren.
     property bool horizontal: false
 
-    // Ist ein Modifikator gesetzt, laufen Radereignisse OHNE ihn unverändert nach unten durch.
-    property int requiredModifier: Qt.NoModifier
+    property int requiredModifier: Qt.NoModifier   // gesetzt: ohne ihn läuft das Rad nach unten durch
 
     //  Deckende Flaeche, die mitrollt: der Software-Zeichner meldet KWin dann ein Rechteck je Bild statt ~300.
     //  Neben dem Inhalt: ein zweites Kind darin nimmt `ScrollView` die eigene Inhaltshoehe.
@@ -73,10 +74,11 @@ MouseArea {
     function notchSize() {
         return wheelArea.stepPixels > 0 ? wheelArea.stepPixels : wheelArea.motion.viewSize * wheelArea.stepFactor
     }
+    //  Nur die Phase trennt Finger und Rad: ein feines Rad liefert auch `pixelDelta`.
     function _rolle(achse, wheel, weg) {
         if (weg === 0 || achse.maxPos() <= achse.minPos()) return false
-        if (wheel.pixelDelta.x !== 0 || wheel.pixelDelta.y !== 0 || wheel.phase !== Qt.NoScrollPhase) achse.pan(weg)
-        else achse.glideBy(weg)
+        if (wheel.phase !== Qt.NoScrollPhase) achse.pan(weg)
+        else achse.glideBy(weg * wheelArea.wheelShare)
         return true
     }
 
