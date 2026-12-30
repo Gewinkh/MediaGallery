@@ -16,6 +16,11 @@
 #include <QStyleHints>
 #include <QRegularExpression>
 #include <QCursor>
+#include <QQuickWindow>
+#include <QSGImageNode>
+#include <QSGRectangleNode>
+#include <cmath>
+#include <map>
 
 using namespace Docx;
 
@@ -34,21 +39,42 @@ constexpr qreal kTableWrapGap = 10.0;
 // seines Absatzes - bei 10.000 Absaetzen zweistellige Megabyte fuer einen Bildschirm.
 constexpr int   kLayoutCap  = 600;
 constexpr int   kKeepMargin = 150;
+
+// Hoehe eines Streifens in Geraetepixeln: niedrig genug, dass ein neuer beim Rollen in ein Bild passt.
+constexpr int   kStreifen   = 128;
+// Tinte darf ueber ihre Zeile ragen (Akzente, Wellenlinie, Umbruchmarke) - soviel wird ueber den Rand mitgemalt.
+constexpr qreal kTintenrand = 40.0;
+
+struct Streifen { QSGImageNode* knoten = nullptr; int stand = -1; };
+struct DocxZeichnung : QSGTransformNode {
+    QSGNode* bilder = new QSGNode;
+    QSGRectangleNode* caret = nullptr;
+    std::map<int, Streifen> streifen;
+    qreal dpr = 0;
+    int   breite = 0;
+    DocxZeichnung() { appendChildNode(bilder); }
+    void weg(Streifen& s) {
+        if (!s.knoten) return;
+        bilder->removeChildNode(s.knoten);
+        delete s.knoten;
+        s.knoten = nullptr;
+    }
+};
 }
 
-DocxTextArea::DocxTextArea(QQuickItem* parent) : QQuickPaintedItem(parent) {
+DocxTextArea::DocxTextArea(QQuickItem* parent) : QQuickItem(parent) {
+    setFlag(ItemHasContents, true);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
     setAcceptHoverEvents(false);
     setFlag(ItemAcceptsInputMethod, true);
     setCursor(QCursor(Qt::IBeamCursor));
-    setOpaquePainting(false);
+    connect(this, &DocxTextArea::labelsChanged, this, &DocxTextArea::neuZeichnen);
 
     m_chunkTimer.setInterval(0);
     m_chunkTimer.setSingleShot(false);
     connect(&m_chunkTimer, &QTimer::timeout, this, &DocxTextArea::layoutChunk);
 
-    // Der Blinktakt laeuft nur, wenn der Caret sichtbar sein kann. Jedes update() malt
-    // den ganzen Viewport neu und laedt die Textur zur GPU.
+    // Der Blinktakt laeuft nur, wenn der Caret sichtbar sein kann - jedes update() ist ein Bild.
     m_blinkTimer.setInterval(530);
     connect(&m_blinkTimer, &QTimer::timeout, this, [this]() {
         m_caretOn = !m_caretOn;
@@ -91,7 +117,7 @@ void DocxTextArea::setCtl(DocxEditController* c) {
                     invalidateFrom(first, oldCount, newCount);
                 });
         connect(m_ctl, &DocxEditController::spellRangesChanged, this,
-                [this](int) { update(); });
+                [this](int) { neuZeichnen(); });
         connect(m_ctl, &DocxEditController::cursorChanged, this, [this]() {
             m_caretOn = true;
             const int now = m_ctl->cursor().block;
@@ -102,7 +128,10 @@ void DocxTextArea::setCtl(DocxEditController* c) {
             }
             updateCursorRect();
             syncCaretBlink();   // Selektion begonnen/aufgehoben -> Blinken an/aus
-            update();
+            const bool auswahl = m_ctl->cursor().hasSelection();
+            if (auswahl || m_hatteAuswahl) neuZeichnen();
+            else update();
+            m_hatteAuswahl = auswahl;
         });
         // Format ohne Selektion existiert nur als Pending-Format und erzeugt weder
         // blocksReplaced noch cursorChanged - ohne diese Verbindung blieb der Caret stehen.
@@ -177,7 +206,7 @@ void DocxTextArea::updateScale() {
     updateContentHeight();
     updateCursorRect();
     emit pageGeometryChanged();
-    update();
+    neuZeichnen();
 }
 
 bool DocxTextArea::hasText(const BlockLayout& L) const {
@@ -377,7 +406,8 @@ void DocxTextArea::drawBlockLines(QPainter* p, const BlockLayout& L,
 
 void DocxTextArea::drawBlockText(QPainter* p, const BlockLayout& L,
                                  const QPointF& origin, int selStart, int selEnd,
-                                 const QColor& selBg, int rowFrom, int rowTo) const {
+                                 const QColor& selBg, int rowFrom, int rowTo,
+                                 const QRectF& sicht) const {
     const int n  = L.textLen;
     const int s0 = qBound(0, selStart, n);
     const int s1 = qBound(0, selEnd, n);
@@ -398,7 +428,7 @@ void DocxTextArea::drawBlockText(QPainter* p, const BlockLayout& L,
                 fr.format.setBackground(selBg);
                 sel.append(fr);
             }
-            pc.lay->draw(p, origin + QPointF(pc.dx, pc.dy), sel);
+            pc.lay->draw(p, origin + QPointF(pc.dx, pc.dy), sel, sicht);
         }
     } else {
         drawBlockLines(p, L, origin, s0, s1, selBg, r0, r1);
@@ -606,7 +636,7 @@ void DocxTextArea::rebuildAll() {
     updateContentHeight();
     updateCursorRect();
     emit documentChanged();
-    update();
+    neuZeichnen();
 }
 
 void DocxTextArea::invalidateFrom(int first, int oldCount, int newCount) {
@@ -680,7 +710,7 @@ void DocxTextArea::invalidateFrom(int first, int oldCount, int newCount) {
     updateContentHeight();
     updateCursorRect();
     emit documentChanged();
-    update();
+    neuZeichnen();
 }
 
 // Laeuft bei jedem Tastendruck ueber das ganze Dokument - die Listenzaehler sind
@@ -1852,6 +1882,7 @@ void DocxTextArea::ensureLaid(int i) {
         const qreal oldOver = m_lay[i].floatOverhang;
         buildLayout(i);
         if (!qFuzzyCompare(oldH + 1, m_lay[i].height + 1)) {
+            ++m_bildStand;
             m_offsetsValidTo = qMin(m_offsetsValidTo, i);
             m_offsetsDirtyMax = qMax(m_offsetsDirtyMax, i);
         }
@@ -1859,6 +1890,7 @@ void DocxTextArea::ensureLaid(int i) {
         //  FOLGENDEN Blöcke mit - ändert er sich, sind deren Zeilen veraltet.
         //  Nur vorwärts markieren (kein Zyklus), das Neuauslegen bleibt lazy.
         if (!qFuzzyCompare(oldOver + 1, m_lay[i].floatOverhang + 1)) {
+            ++m_bildStand;
             invalidateFloatFollowers(i, qMax(oldOver, m_lay[i].floatOverhang));
             m_offsetsValidTo = qMin(m_offsetsValidTo, i);
             m_offsetsDirtyMax = qMax(m_offsetsDirtyMax, i);
@@ -2074,6 +2106,7 @@ void DocxTextArea::ensureOffsetsTo(int i) {
         const int pages = qMax(1, last.slot / colCount() + 1);
         if (pages != m_pageCount) {
             m_pageCount = pages;
+            ++m_bildStand;               // die Seitenzahl steht auf jedem Blatt
             emit pageCountChanged();
         }
     }
@@ -2125,7 +2158,7 @@ void DocxTextArea::layoutChunk() {
     // gleichzeitig im Speicher. `m_trimLo` wird zurückgesetzt, damit die neu gebauten Layouts erfasst werden.
     m_trimLo = -1;
     trimLayouts(blockAtY(m_contentY), blockAtY(m_contentY + height()));
-    update();
+    neuZeichnen();
 }
 
 void DocxTextArea::trimLayouts(int firstVisible, int lastVisible) {
@@ -2156,21 +2189,6 @@ void DocxTextArea::trimLayouts(int firstVisible, int lastVisible) {
         for (ImageBox& B : m_lay[i].images) B.img = QImage();
         m_lay[i].trimmed = true;
     }
-}
-
-// Höhe EINER Zeile der Grundschrift - ein Textdokument scrollt in ZEILEN. Ein Anteil der Fensterhöhe war
-// viermal so weit wie in jedem Texteditor und hing zudem an der Fenstergröße.
-qreal DocxTextArea::lineStep() const {
-    qreal h = 0.0;
-    if (m_ctl && m_ctl->ready()) {
-        const Docx::RunFmt def = m_ctl->doc().defaultRun();
-        QFont f;
-        if (!def.font.isEmpty()) f.setFamily(def.font);
-        if (def.sizePt > 0) f.setPointSizeF(def.sizePt);
-        h = QFontMetricsF(f).height();
-    }
-    if (h <= 1.0) h = 20.0;                    // vor dem Laden: Notwert
-    return h * m_scale;
 }
 
 void DocxTextArea::updateContentHeight() {
@@ -2386,7 +2404,7 @@ void DocxTextArea::setPageNumberPos(int pos) {
     m_pageNumberPos = pos;
     emit pageNumberChanged();
     emit documentChanged();      // die Miniaturen tragen sie auch
-    update();
+    neuZeichnen();
 }
 
 void DocxTextArea::setPageNumberStyle(int style) {
@@ -2395,7 +2413,7 @@ void DocxTextArea::setPageNumberStyle(int style) {
     m_pageNumberStyle = style;
     emit pageNumberChanged();
     emit documentChanged();
-    update();
+    neuZeichnen();
 }
 
 // Die Seitenzahl sitzt in festem Abstand über der Blattkante (~9 mm auf A4), nicht relativ zum Satzspiegel -
@@ -2428,28 +2446,174 @@ void DocxTextArea::paintPageNumber(QPainter* p, const QRectF& sheet, int page,
 void DocxTextArea::paint(QPainter* p) {
     if (!m_ctl || !m_ctl->ready())
         return;
+    malen(p, m_contentY, height());
+    if (caretSichtbar()) {
+        p->save();
+        p->translate(itemOffsetX(), -m_contentY);
+        p->scale(m_scale, m_scale);
+        p->fillRect(m_cursorRect, QColor(20, 20, 20));
+        p->restore();
+    }
+    trimToView();
+}
+
+bool DocxTextArea::caretSichtbar() const {
+    return m_caretOn && hasActiveFocus() && !m_cursorRect.isNull()
+           && m_ctl && m_ctl->ready() && !m_ctl->cursor().hasSelection();
+}
+
+void DocxTextArea::neuZeichnen() {
+    ++m_bildStand;
+    polish();
+    update();
+}
+
+// Paginiert vor dem Abgleich: im Renderfaden soll keine Seitenzahl mehr gemeldet werden.
+void DocxTextArea::updatePolish() {
+    if (m_ctl && m_ctl->ready()) ensureOffsetsTo(int(m_lay.size()));
+}
+
+void DocxTextArea::itemChange(ItemChange change, const ItemChangeData& value) {
+    if (change == ItemDevicePixelRatioHasChanged) update();
+    QQuickItem::itemChange(change, value);
+}
+
+// Streifen liegen fest im Seitenstapel, Rollen setzt nur ihre Rechtecke. Alles auf ganzen Geraetepixeln des
+// Fensters, damit Nearest jeden Bildpunkt genau einmal trifft.
+QSGNode* DocxTextArea::updatePaintNode(QSGNode* old, UpdatePaintNodeData*) {
+    auto* w = static_cast<DocxZeichnung*>(old);
+    const qreal dpr = window()->effectiveDevicePixelRatio();
+    const int bd = int(std::lround(width() * dpr)), hd = int(std::lround(height() * dpr));
+    if (!m_ctl || !m_ctl->ready() || bd < 1 || hd < 1) {
+        delete w;
+        return nullptr;
+    }
+    if (!w) w = new DocxZeichnung;
+    if (w->dpr != dpr || w->breite != bd) {
+        for (auto& [k, s] : w->streifen) w->weg(s);
+        w->streifen.clear();
+        w->dpr = dpr;
+        w->breite = bd;
+    }
+    const QPointF szene = mapToScene(QPointF(0, 0)) * dpr;
+    const QPointF rest(std::round(szene.x()) - szene.x(), std::round(szene.y()) - szene.y());
+    const int oben = int(std::lround(m_contentY * dpr));
+    const int erster = oben / kStreifen, letzter = (oben + hd - 1) / kStreifen;
+    for (auto it = w->streifen.begin(); it != w->streifen.end();) {
+        if (it->first >= erster - 1 && it->first <= letzter + 1) { ++it; continue; }
+        w->weg(it->second);
+        it = w->streifen.erase(it);
+    }
+    // Malen legt getrimmte Bloecke neu aus; aendert das eine Hoehe, sind die Streifen davor schon ueberholt.
+    for (int lauf = 0; lauf < 3; ++lauf) {
+        const int stand = m_bildStand;
+        const auto alt = [&](int k) {
+            const Streifen& s = w->streifen[k];
+            return !s.knoten || s.stand != stand;
+        };
+        for (int k = erster; k <= letzter; ++k) {
+            if (!alt(k)) continue;
+            int bis = k + 1;
+            while (bis <= letzter && alt(bis)) ++bis;
+            // Benachbarte in einem Zug, einzeln kostete ein Tastendruck das Doppelte. Ein Streifen Luft darueber: Qt
+            // kappt Glyphenlagen zur Null hin, eine Grundlinie im Negativen saesse einen Punkt neben ihrer Zeile.
+            QImage bild(bd, (bis - k + 1) * kStreifen, QImage::Format_ARGB32_Premultiplied);
+            bild.setDevicePixelRatio(dpr);
+            const qreal hoehe = (bis - k) * kStreifen / dpr;
+            {
+                QPainter p(&bild);
+                p.setClipRect(QRectF(0, kStreifen / dpr, bd / dpr, hoehe));
+                p.translate(0, kStreifen / dpr);
+                malen(&p, k * kStreifen / dpr, hoehe);
+            }
+            for (int n = 1; k < bis; ++k, ++n) {
+                Streifen& s = w->streifen[k];
+                const bool neu = !s.knoten;
+                if (neu) {
+                    s.knoten = window()->createImageNode();
+                    s.knoten->setFiltering(QSGTexture::Nearest);
+                }
+                // Ob setTexture die alte selbst loescht, haengt am Backend: Besitz kurz abgeben.
+                const std::unique_ptr<QSGTexture> weg(s.knoten->texture());
+                s.knoten->setOwnsTexture(false);
+                s.knoten->setTexture(window()->createTextureFromImage(bild.copy(0, n * kStreifen, bd, kStreifen),
+                                                                      QQuickWindow::TextureIsOpaque));
+                s.knoten->setOwnsTexture(true);
+                // Erst mit Textur einhaengen: der Software-Renderer liest sie dabei schon.
+                if (neu) w->bilder->appendChildNode(s.knoten);
+                s.stand = stand;
+                ++m_streifenGemalt;
+            }
+        }
+        if (stand == m_bildStand) break;
+    }
+    for (auto& [k, s] : w->streifen) {
+        const int y0 = qMax(k * kStreifen, oben), y1 = qMin((k + 1) * kStreifen, oben + hd);
+        const bool da = y1 > y0;
+        s.knoten->setRect(da ? QRectF(rest.x() / dpr, (y0 - oben + rest.y()) / dpr, bd / dpr, (y1 - y0) / dpr) : QRectF());
+        s.knoten->setSourceRect(da ? QRectF(0, y0 - k * kStreifen, bd, y1 - y0) : QRectF(0, 0, bd, kStreifen));
+    }
+
+    QRectF c;
+    if (caretSichtbar()) {
+        const qreal x = (itemOffsetX() + m_cursorRect.x() * m_scale) * dpr;
+        const qreal y = m_cursorRect.y() * m_scale * dpr - oben;
+        const int y0 = qMax(0, int(std::lround(y)));
+        const int y1 = qMin(hd, int(std::lround(y + m_cursorRect.height() * m_scale * dpr)));
+        if (y1 > y0)
+            c = QRectF((std::floor(x) + rest.x()) / dpr, (y0 + rest.y()) / dpr,
+                       qMax(1L, std::lround(m_cursorRect.width() * m_scale * dpr)) / dpr, (y1 - y0) / dpr);
+    }
+    if (!c.isEmpty()) {
+        if (!w->caret) {
+            w->caret = window()->createRectangleNode();
+            w->caret->setColor(QColor(20, 20, 20));
+            w->appendChildNode(w->caret);
+        }
+        w->caret->setRect(c);
+    } else if (w->caret) {
+        w->removeChildNode(w->caret);
+        delete w->caret;
+        w->caret = nullptr;
+    }
+    trimToView();
+    return w;
+}
+
+void DocxTextArea::trimToView() {
+    const int nCols = colCount();
+    const qreal viewTop = m_contentY / m_scale;
+    const int firstPage = qBound(0, int((viewTop - kPadV) / (pageHpx() + kPageGap)),
+                                 qMax(0, m_pageCount - 1));
+    const int fv = blockAtY(qMax(0.0, viewTop - pageDocY(firstPage)) + firstPage * nCols * slotHeight());
+    trimLayouts(qMax(0, fv - nCols * 2), qMin(int(m_lay.size()) - 1, fv + nCols * 8));
+}
+
+void DocxTextArea::malen(QPainter* p, qreal y0, qreal h) {
     p->setRenderHint(QPainter::Antialiasing);
     p->setRenderHint(QPainter::TextAntialiasing);
-    p->fillRect(QRectF(0, 0, width(), height()), m_surroundColor);
+    p->fillRect(QRectF(0, 0, width() + 1, h), m_surroundColor);
 
     ensureOffsetsTo(int(m_lay.size()));
 
     const qreal s = m_scale;
-    const qreal offX = qMax(kSideMargin * s, (width() - pageWpx() * s) / 2.0);
     p->save();
-    p->translate(offX, -m_contentY);
+    // Eine Zeile genau auf dem halben Geraetepixel rundete sonst je Streifen verschieden und risse an der Naht.
+    p->translate(itemOffsetX(), -y0 + 2.5 / 256);
     p->scale(s, s);
 
-    const qreal viewTop = m_contentY / s;
-    const qreal viewBot = (m_contentY + height()) / s;
+    const qreal viewTop = y0 / s;
+    const qreal viewBot = (y0 + h) / s;
+    const QRectF sicht(0, viewTop - kTintenrand, pageWpx(), viewBot - viewTop + 2 * kTintenrand);
 
     const int firstPage = qBound(0, int((viewTop - kPadV) / (pageHpx() + kPageGap)),
                                  qMax(0, m_pageCount - 1));
     const int nCols = colCount();
     for (int page = firstPage; page < m_pageCount; ++page) {
         const qreal pTop = pageDocY(page);
-        if (pTop > viewBot) break;
-        if (pTop + pageHpx() < viewTop) continue;
+        // Rand und Schatten ragen aus dem Blatt.
+        if (pTop - 1.0 > viewBot) break;
+        if (pTop + pageHpx() + 4.0 / s < viewTop) continue;
 
         const QRectF paper(0, pTop, pageWpx(), pageHpx());
         p->fillRect(paper.translated(3.0 / s, 3.0 / s), QColor(0, 0, 0, 45));
@@ -2458,15 +2622,12 @@ void DocxTextArea::paint(QPainter* p) {
         p->drawRect(paper);
 
         for (int c = 0; c < nCols; ++c) {
-            paintSlot(p, page * nCols + c, true);
+            paintSlot(p, page * nCols + c, true, true, sicht);
         }
         paintPageNumber(p, paper, page, m_pageCount, m_pageNumberPos,
                         m_pageNumberStyle);
     }
     p->restore();
-
-    const int fv = blockAtY(qMax(0.0, viewTop - pageDocY(firstPage)) + firstPage * nCols * slotHeight());
-    trimLayouts(qMax(0, fv - nCols * 2), qMin(int(m_lay.size()) - 1, fv + nCols * 8));
 }
 
 // Zeichnet die Blöcke EINES Spalten-Slots, geclippt auf dessen Textbereich. Die Wellenlinie läuft je ZEILE,
@@ -2521,8 +2682,21 @@ void DocxTextArea::paintSpell(QPainter* p, const BlockLayout& L, int blockIdx,
     p->restore();
 }
 
-void DocxTextArea::paintSlot(QPainter* p, int slot, bool withCaret,
-                             bool withSelection, bool withSpell) {
+// Bilder ragen auch ueber ihren Absatz hinaus, eine gleitende Tabelle traegt keine Flusshoehe.
+bool DocxTextArea::inSicht(const BlockLayout& L, qreal y, const QRectF& sicht) const {
+    if (sicht.isNull()) return true;
+    qreal von = y, bis = y + qMax(L.height + L.floatOverhang, linesBottom(L));
+    if (L.table && !L.table->rows.empty())
+        bis = qMax(bis, y + L.table->rows.back().y + L.table->rows.back().h);
+    for (const ImageBox& B : L.images) {
+        von = qMin(von, y + B.y);
+        bis = qMax(bis, y + B.y + B.h);
+    }
+    return bis >= sicht.top() && von <= sicht.bottom();
+}
+
+void DocxTextArea::paintSlot(QPainter* p, int slot,
+                             bool withSelection, bool withSpell, const QRectF& sicht) {
     const Document& d = m_ctl->doc();
     const qreal slotH = slotHeight();
     const qreal sx = slotDocX(slot);
@@ -2571,6 +2745,8 @@ void DocxTextArea::paintSlot(QPainter* p, int slot, bool withCaret,
 
         if (L.isCell && !L.isTable)
             continue;
+        if (!inSicht(L, y, sicht))
+            continue;
         if (L.isTable && L.table) {
             int rowFrom = 0, rowTo = -1;
             tableSegRows(L, segIdx, &rowFrom, &rowTo);
@@ -2584,13 +2760,14 @@ void DocxTextArea::paintSlot(QPainter* p, int slot, bool withCaret,
                     const BlockLayout& CB = m_lay[size_t(k)];
                     if (!CB.isCell || !hasText(CB)) continue;
                     if (CB.cellRow < rowFrom || CB.cellRow >= rowTo) continue;
+                    if (!inSicht(CB, y + CB.cellRelY, sicht)) continue;
                     int cs0 = -1, cs1 = -1;
                     if (hasSel && k >= b1 && k <= b2) {
                         cs0 = (k == b1) ? p1 : 0;
                         cs1 = (k == b2) ? p2 : textLength(CB);
                     }
                     drawBlockText(p, CB, QPointF(left + CB.cellRelX, y + CB.cellRelY),
-                                  cs0, cs1, selBg);
+                                  cs0, cs1, selBg, 0, -1, sicht);
                 }
             }
             continue;
@@ -2637,7 +2814,7 @@ void DocxTextArea::paintSlot(QPainter* p, int slot, bool withCaret,
             s1 = (i == b2) ? p2 : textLength(L);
         }
         drawBlockText(p, L, QPointF(left + L.indentPx, y), s0, s1, selBg,
-                      rowFrom, rowTo);
+                      rowFrom, rowTo, sicht);
 
         const QString t = blockText(L);
         for (int pb = t.indexOf(kPageBreak); pb >= 0; pb = t.indexOf(kPageBreak, pb + 1)) {
@@ -2651,13 +2828,6 @@ void DocxTextArea::paintSlot(QPainter* p, int slot, bool withCaret,
             p->setPen(QColor(130, 130, 140));
             p->drawText(QPointF(left + cw / 2 - 30, ly - 3), m_pageBreakLabel);
         }
-    }
-
-    if (withCaret && m_caretOn && hasActiveFocus() && !hasSel
-        && !m_cursorRect.isNull()
-        && m_cursorRect.y() >= sy - 1.0 && m_cursorRect.y() < sy + slotH
-        && m_cursorRect.x() >= sx - marLpx()) {
-        p->fillRect(m_cursorRect, QColor(20, 20, 20));
     }
     p->restore();
 }
@@ -2754,7 +2924,7 @@ void DocxTextArea::paintPageInto(QPainter* p, int page, const QRectF& target,
 
     const int nCols = colCount();
     for (int c = 0; c < nCols; ++c) {
-        paintSlot(p, page * nCols + c, false, withSelection, /*withSpell=*/false);
+        paintSlot(p, page * nCols + c, withSelection, /*withSpell=*/false);
     }
     if (withPaperFrame)
         paintPageNumber(p, paper, page, m_pageCount, m_pageNumberPos,
@@ -3082,7 +3252,7 @@ QVariant DocxTextArea::inputMethodQuery(Qt::InputMethodQuery q) const {
     case Qt::ImCursorRectangle:
         return m_cursorRect.translated(0, -m_contentY);
     case Qt::ImHints:          return int(Qt::ImhMultiLine);
-    default:                   return QQuickPaintedItem::inputMethodQuery(q);
+    default:                   return QQuickItem::inputMethodQuery(q);
     }
 }
 
@@ -3098,15 +3268,16 @@ bool DocxTextArea::event(QEvent* e) {
             return true;
         }
     }
-    return QQuickPaintedItem::event(e);
+    return QQuickItem::event(e);
 }
 
 void DocxTextArea::geometryChange(const QRectF& n, const QRectF& o) {
-    QQuickPaintedItem::geometryChange(n, o);
+    QQuickItem::geometryChange(n, o);
     if (!qFuzzyCompare(n.width() + 1, o.width() + 1)) {
         // Die Zeilenbreite ist die TEXTBREITE DER SEITE und damit von der Kachelbreite unabhängig - ein Breitenwechsel
         // ändert nur noch den Einpass-Maßstab, keinen Umbruch und kein Neu-Vermessen.
         updateScale();
+        ++m_bildStand;                // die Seite sitzt mittig
     }
     emit imageSelectionChanged();     // Seite wandert waagerecht/skaliert
     emit pageGeometryChanged();

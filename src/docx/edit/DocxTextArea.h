@@ -1,7 +1,7 @@
 #pragma once
-// DocxTextArea - Anzeige- und Eingabeflaeche des DOCX-Editors als
-// QQuickPaintedItem mit eigenem Absatz-/Zeilenmodell. QTextLayout dient nur
-// als Shaping- und Umbruch-Primitiv darunter.
+// DocxTextArea - Anzeige- und Eingabeflaeche des DOCX-Editors mit eigenem
+// Absatz-/Zeilenmodell. QTextLayout dient nur als Shaping- und Umbruch-Primitiv
+// darunter. Gezeichnet wird in Streifen, die beim Rollen nur wandern.
 
 #include <QQuickPaintedItem>
 #include <QImage>
@@ -16,7 +16,7 @@
 // Vollstaendiger Typ noetig: Q_PROPERTY registriert den Metatyp im moc-Code.
 #include "docx/edit/DocxEditController.h"
 
-class DocxTextArea : public QQuickPaintedItem {
+class DocxTextArea : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(DocxEditController* ctl READ ctl WRITE setCtl NOTIFY ctlChanged)
     Q_PROPERTY(qreal contentY READ contentY WRITE setContentY NOTIFY contentYChanged)
@@ -25,9 +25,6 @@ class DocxTextArea : public QQuickPaintedItem {
     Q_PROPERTY(qreal cursorX READ cursorX NOTIFY cursorRectChanged)
     Q_PROPERTY(qreal cursorY READ cursorY NOTIFY cursorRectChanged)
     Q_PROPERTY(qreal cursorH READ cursorH NOTIFY cursorRectChanged)
-    // Das Mausrad rechnet seine Schrittweite daraus - ein Textdokument scrollt in
-    // Zeilen, nicht in Bruchteilen der Fensterhoehe.
-    Q_PROPERTY(qreal lineStep READ lineStep NOTIFY contentHeightChanged)
     Q_PROPERTY(QString tablePlaceholder MEMBER m_tablePlaceholder NOTIFY labelsChanged)
     Q_PROPERTY(QString pageBreakLabel MEMBER m_pageBreakLabel NOTIFY labelsChanged)
     Q_PROPERTY(QString tocEmptyLabel MEMBER m_tocEmptyLabel NOTIFY labelsChanged)
@@ -81,7 +78,6 @@ public:
     qreal cursorX() const { return m_cursorRect.x() * m_scale; }
     qreal cursorY() const { return m_cursorRect.y() * m_scale; }
     qreal cursorH() const { return m_cursorRect.height() * m_scale; }
-    qreal lineStep() const;
 
     int   pageNumberPos() const { return m_pageNumberPos; }
     void  setPageNumberPos(int p);
@@ -130,7 +126,10 @@ public:
                                          int pageNumberPos = 0,
                                          int pageNumberStyle = 1);
 
-    void paint(QPainter* p) override;
+    // Die ganze Sicht samt Caret in einen Painter; die Szene nimmt die Streifen.
+    void paint(QPainter* p);
+    // Fuer Pruefstaende: seit Beginn gerasterte Streifen.
+    int  stripsPainted() const { return m_streifenGemalt; }
 
 signals:
     void ctlChanged();
@@ -161,8 +160,18 @@ protected:
     void inputMethodEvent(QInputMethodEvent* e) override;
     QVariant inputMethodQuery(Qt::InputMethodQuery q) const override;
     void geometryChange(const QRectF& n, const QRectF& o) override;
+    void itemChange(ItemChange change, const ItemChangeData& value) override;
+    void updatePolish() override;
+    QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override;
 
 private:
+    // Der Inhalt sieht anders aus: alle Streifen verfallen. Rollen und Caret rufen nur update().
+    void neuZeichnen();
+    // Ausschnitt ab y0 (Item-Pixel im Seitenstapel) an den Ursprung des Painters.
+    void malen(QPainter* p, qreal y0, qreal h);
+    bool caretSichtbar() const;
+    void trimToView();
+
     // Fluss-y ist fortlaufend und monoton, unabhaengig vom Fenster. Ein Slot ist
     // der Textbereich einer Spalte einer Seite; Fluss-y = slot * slotHeight() + y
     // im Slot. So bleibt die binaere Suche ueber die Praefix-Offsets gueltig.
@@ -306,7 +315,8 @@ private:
     // Seitenkante, malt jedes Segment nur seine eigenen Zeilen.
     void    drawBlockText(QPainter* p, const BlockLayout& L, const QPointF& origin,
                           int selStart, int selEnd, const QColor& selBg,
-                          int rowFrom = 0, int rowTo = -1) const;
+                          int rowFrom = 0, int rowTo = -1,
+                          const QRectF& sicht = {}) const;
     void    drawBlockLines(QPainter* p, const BlockLayout& L, const QPointF& origin,
                            int selStart, int selEnd, const QColor& selBg,
                            int rowFrom, int rowTo) const;
@@ -347,8 +357,10 @@ private:
 
     // Gemeinsamer Weg von paint() und paintPageInto(). withSpell aus: die roten
     // Wellenlinien sind Anzeigehilfe und gehoeren nicht in Export oder Miniatur.
-    void  paintSlot(QPainter* p, int slot, bool withCaret, bool withSelection = true,
-                    bool withSpell = true);
+    // sicht (Dokument-Pixel) laesst aus, was ganz ausserhalb liegt; leer = alles.
+    void  paintSlot(QPainter* p, int slot, bool withSelection = true,
+                    bool withSpell = true, const QRectF& sicht = {});
+    bool  inSicht(const BlockLayout& L, qreal y, const QRectF& sicht) const;
     // Ein Weg fuer Anzeige, Miniatur und PDF-Export, damit die drei nicht auseinanderlaufen.
     void  paintPageNumber(QPainter* p, const QRectF& sheet, int page, int total,
                           int pos, int style) const;
@@ -472,6 +484,9 @@ private:
     QTimer m_chunkTimer;
     QTimer m_blinkTimer;
     bool   m_caretOn = true;
+    bool   m_hatteAuswahl = false;             // Auswahl im letzten Bild: ihr Ende zeichnet neu
+    int    m_bildStand = 0;                    // s. neuZeichnen()
+    int    m_streifenGemalt = 0;
     bool   m_selecting = false;
     qreal  m_goalX = -1.0;                     // Wunsch-x für ↑/↓
     int    m_lastCursorBlock = -1;             // s. invalidateEmptyBlock()

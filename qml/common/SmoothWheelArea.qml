@@ -9,8 +9,6 @@ MouseArea {
     property Item flickable: null
 
     property real stepFactor: 0.45
-    //  Feste Strecke je Rastung statt eines Anteils der Sicht; das Touchpad rollt dann 1:1.
-    property real stepPixels: 0
     property bool smallSteps: false   // nur das Rad: die Strecke bestimmt den Schritt je Bild, nicht die Dauer
     readonly property real wheelShare: wheelArea.smallSteps ? 0.25 : 1
 
@@ -67,13 +65,10 @@ MouseArea {
 
     //  Strecke eines Ereignisses (`winkel` 120 = eine Rastung), hier allein wirkt die eingestellte Geschwindigkeit.
     function distance(winkel, pixel, rastung) {
-        const roh = wheelArea.stepPixels > 0 && pixel !== 0 ? pixel
-                  : winkel !== 0 ? winkel / 120 * rastung : pixel * 1.6
+        const roh = winkel !== 0 ? winkel / 120 * rastung : pixel * 1.6
         return roh * App.scrollSpeed
     }
-    function notchSize() {
-        return wheelArea.stepPixels > 0 ? wheelArea.stepPixels : wheelArea.motion.viewSize * wheelArea.stepFactor
-    }
+    function notchSize() { return wheelArea.motion.viewSize * wheelArea.stepFactor }
     //  Nur die Phase trennt Finger und Rad: ein feines Rad liefert auch `pixelDelta`.
     function _rolle(achse, wheel, weg) {
         if (weg === 0 || achse.maxPos() <= achse.minPos()) return false

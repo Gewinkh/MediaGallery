@@ -2054,11 +2054,7 @@ Item {
             flickable: area
             parent: viewport
             z: 0
-            // ZEILEN je Rastung wie in jedem Texteditor, nicht ein Anteil der Fensterhöhe (ein Viertel Viewport waren auf
-            // 900 px ~225 px). FESTE Zahl und NICHT `Application.styleHints.wheelScrollLines`: der Wert steht global
-            // hoch, damit Qts eigene Listen (Menues mit hunderten Eintraegen) nicht zum Kurbeln werden - in einem
-            // Dokument waeren zwoelf Zeilen je Rastung zu viel.
-            stepPixels: 6 * area.lineStep
+            smallSteps: true
             //  Ab jetzt gilt die Stelle des Nutzers, nicht die vor einer laufenden Randänderung gemerkte.
             onScrolled: (ziel) => viewport.noteUserScroll(ziel)
         }

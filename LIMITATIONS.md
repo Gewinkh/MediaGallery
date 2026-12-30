@@ -103,7 +103,7 @@ every second or third refresh, as seen on an external 144 Hz screen (about 45 fr
 second), one notch over a full-height window shows about 60 pixels per frame, at most about
 140, instead of about 20 on the laptop's screen. The app cannot make the desktop deliver
 more frames, and a longer motion would let the view lag behind the wheel.
-The gallery, the text editor and formatted Markdown move a quarter of that per notch, so their steps are a quarter as large.
+The gallery, the text editor, Word files and formatted Markdown move a quarter of that per notch, so their steps are a quarter as large.
 Workaround: a lower *Scroll speed* in *Settings ▸ View* makes every step smaller.
 
 **Turned slowly, one notch at a time, the view stands still between the notches.**

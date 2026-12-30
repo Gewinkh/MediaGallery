@@ -9,6 +9,8 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 
+#include <algorithm>
+
 namespace Docx {
 
 QString Document::xmlEscape(const QString& s) {
@@ -188,6 +190,12 @@ QString Document::upsertProp(const QString& prXml, const QString& wrapTag,
 }
 
 namespace {
+
+//  Nach Text hat der Leser das `<` des nächsten Tags schon mitgezählt; CDATA nicht.
+qint64 tokenEnd(const QXmlStreamReader& r) {
+    const bool text = r.tokenType() == QXmlStreamReader::Characters && !r.isCDATA();
+    return r.characterOffset() - (text ? 1 : 0);
+}
 
 QString attr(const QXmlStreamReader& r, const char* name) {
     const auto attrs = r.attributes();
@@ -393,7 +401,7 @@ bool Document::parseDocumentXml(QString* err) {
     auto next = [&]() {
         tokStart = tokEnd;
         const auto t = r.readNext();
-        tokEnd = r.characterOffset();
+        tokEnd = tokenEnd(r);
         return t;
     };
 
@@ -427,7 +435,7 @@ bool Document::parseDocumentXml(QString* err) {
         auto pnext = [&]() {
             pStart = pEnd;
             const auto t = pr.readNext();
-            pEnd = pr.characterOffset();
+            pEnd = tokenEnd(pr);
             return t;
         };
 
@@ -448,7 +456,7 @@ bool Document::parseDocumentXml(QString* err) {
             auto rnext = [&]() {
                 s = e;
                 const auto t = rr.readNext();
-                e = rr.characterOffset();
+                e = tokenEnd(rr);
                 return t;
             };
             while (!rr.atEnd()) {
@@ -528,6 +536,12 @@ bool Document::parseDocumentXml(QString* err) {
                 pr.skipCurrentElement();
                 pEnd = pr.characterOffset();
                 b.pprSpan = { absStart + cs, int(pEnd - cs) };
+                //  Leerraum davor gehört zum Start-Tag - als Run stünde er hinter dem pPr.
+                if (std::all_of(b.runs.cbegin(), b.runs.cend(),
+                                [](const Run& f) { return f.opaque && f.text.isEmpty(); })) {
+                    b.startTagSpan.len = cs;
+                    b.runs.clear();
+                }
                 parseParProps(QStringView(m_docXml).mid(b.pprSpan.start, b.pprSpan.len),
                               &b.pfmt);
             } else if (n == QLatin1String("w:r")) {
@@ -590,7 +604,7 @@ bool Document::parseDocumentXml(QString* err) {
         auto tnext = [&]() {
             ts = te;
             const auto t = tr.readNext();
-            te = tr.characterOffset();
+            te = tokenEnd(tr);
             return t;
         };
 
@@ -649,7 +663,7 @@ bool Document::parseDocumentXml(QString* err) {
             auto rnext = [&]() {
                 rs = re;
                 const auto t2 = rr.readNext();
-                re = rr.characterOffset();
+                re = tokenEnd(rr);
                 return t2;
             };
             while (!rr.atEnd()) {
@@ -695,7 +709,7 @@ bool Document::parseDocumentXml(QString* err) {
                 auto pnext2 = [&]() {
                     ps = pe;
                     const auto t3 = cr.readNext();
-                    pe = cr.characterOffset();
+                    pe = tokenEnd(cr);
                     return t3;
                 };
                 while (!cr.atEnd()) {
@@ -933,7 +947,7 @@ Block parseCellParagraph(QStringView frag) {
     auto next = [&]() {
         tokStart = tokEnd;
         const auto t = r.readNext();
-        tokEnd = r.characterOffset();
+        tokEnd = tokenEnd(r);
         return t;
     };
     auto fragmentOf = [&](qint64 startAt) -> QStringView {
@@ -1005,7 +1019,7 @@ TableView Document::parseTableForDisplay(const Block& b) const {
         QXmlStreamReader::TokenType next() {
             tokStart = tokEnd;
             const auto t = r.readNext();
-            tokEnd = r.characterOffset();
+            tokEnd = tokenEnd(r);
             return t;
         }
         QString take(const QString& src) {

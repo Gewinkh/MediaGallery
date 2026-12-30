@@ -150,9 +150,8 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Fix**: **Mouse wheel**: Fine-grained mouse wheels now scroll at a constant speed without sudden jumps or acceleration. In the gallery, text editor and formatted Markdown, one wheel notch moves about 12 % of the view in small steps instead of jumping by half a page. Touchpad scrolling is unchanged.
-- **Fix**: **Mermaid zoom**: Zoomed diagrams now use the full panel width, and thin dark lines no longer appear across tall diagrams while zooming.
-- **Fix**: **Formatted Markdown**: On displays scaled to 125 % or 150 %, table lines, code frames, quotes and checkboxes now keep their thickness and position while scrolling.
+- **Improvement**: **Scrolling Word files**: DOCX files now scroll as far per mouse wheel notch as rendered Markdown and the text editor. With OpenGL or Vulkan, scrolling reaches the full screen refresh rate (144 instead of 95 FPS on a laptop); software mode is about a third faster.
+- **Fix**: **DOCX editor**: Word files with indented document contents, such as those created by pandoc, now open and can be edited correctly. Their text is no longer missing, and saving no longer risks damaging the document.
 
 ---
 
