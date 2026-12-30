@@ -10,7 +10,7 @@ MouseArea {
 
     property real stepFactor: 0.45
     property bool smallSteps: false   // nur das Rad: die Strecke bestimmt den Schritt je Bild, nicht die Dauer
-    readonly property real wheelShare: wheelArea.smallSteps ? 0.25 : 1
+    property real wheelShare: wheelArea.smallSteps ? 0.25 : 1
 
     //  Anteil der Sichtbreite fuer die zweite Achse (Umschalt, Querrad, Touchpad seitlich); 0 = keine.
     property real crossFactor: 0

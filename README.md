@@ -150,8 +150,7 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Scrolling Word files**: DOCX files now scroll as far per mouse wheel notch as rendered Markdown and the text editor. With OpenGL or Vulkan, scrolling reaches the full screen refresh rate (144 instead of 95 FPS on a laptop); software mode is about a third faster.
-- **Fix**: **DOCX editor**: Word files with indented document contents, such as those created by pandoc, now open and can be edited correctly. Their text is no longer missing, and saving no longer risks damaging the document.
+- **Improvement**: **Scrolling Word files**: One mouse wheel notch now moves a DOCX file by about 23 % of the view, twice as far as rendered Markdown and the text editor. With OpenGL or Vulkan, scrolling reaches the full screen refresh rate (144 instead of 95 FPS on a laptop); software mode is about a third faster.
 
 ---
 

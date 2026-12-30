@@ -2054,7 +2054,7 @@ Item {
             flickable: area
             parent: viewport
             z: 0
-            smallSteps: true
+            wheelShare: 0.5   // Nutzerwunsch: doppelt so weit wie Text und Markdown
             //  Ab jetzt gilt die Stelle des Nutzers, nicht die vor einer laufenden Randänderung gemerkte.
             onScrolled: (ziel) => viewport.noteUserScroll(ziel)
         }
