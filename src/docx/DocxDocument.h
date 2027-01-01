@@ -248,6 +248,7 @@ public:
                  QString* err) const;
 
     QString path() const { return m_path; }
+    void setPath(const QString& path) { m_path = path; }      // dieselbe Datei, umbenannt
     QStringView docXml() const { return m_docXml; }
 
     QList<Block> blocks;        // vom Controller mutiert (Undo über Kopien)

@@ -367,6 +367,14 @@ void MarkdownView::setSource(const QString& pathOrUrl) {
     start(true);
 }
 
+bool MarkdownView::startRename() { return m_ready && m_textValid && !m_busy; }
+
+void MarkdownView::endRename(const QString& path) {
+    if (path.isEmpty() || path == m_source) return;
+    m_source = path;
+    emit sourceChanged();
+}
+
 void MarkdownView::setDocument(QQuickTextDocument* d) {
     if (d == m_quickDoc) return;
     m_quickDoc = d;

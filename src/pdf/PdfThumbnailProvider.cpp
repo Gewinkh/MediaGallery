@@ -257,7 +257,7 @@ private:
 };
 } // namespace
 
-PdfThumbRenderTask::PdfThumbRenderTask(int docId, QString localPath, FocusPage focus,
+PdfThumbRenderTask::PdfThumbRenderTask(int docId, LivePath localPath, FocusPage focus,
                                        int targetWidth, int jpegQuality,
                                        std::shared_ptr<PdfThumbStore> store,
                                        CancelFlag cancel, bool readCache)
@@ -276,13 +276,16 @@ void PdfThumbRenderTask::run() {
     // Nur mit der Breite der Leiste: der Schluessel des Ordners kennt keine andere.
     const QString ablage = (m_targetWidth == PdfThumbnailProvider::kThumbWidthPx
                             && m_quality == PdfThumbnailProvider::kJpegQuality)
-                               ? PdfThumbnailProvider::diskCacheDir(m_path) : QString();
+                               ? PdfThumbnailProvider::diskCacheDir(m_path->get()) : QString();
     PdfDocShare::Lease lease;
     QPdfDocument* doc = nullptr;
     auto oeffne = [&] {
         if (!doc) {
-            lease = PdfDocShare::open(m_path);
-            doc = lease.doc();
+            for (QString p = m_path->get(), last; !doc && p != last; p = m_path->get()) {
+                lease = PdfDocShare::open(p);
+                doc = lease.doc();
+                last = p;
+            }
         }
         return doc != nullptr;
     };
@@ -502,6 +505,7 @@ void PdfThumbnailProvider::enforceBudget() {
         m_prepared.remove(victim);
         m_flags.remove(victim);
         m_focus.remove(victim);
+        m_live.remove(victim);
         m_tint.remove(victim);
         evicted = true;
     }
@@ -519,6 +523,7 @@ void PdfThumbnailProvider::forgetDocument(int docId) {
     m_prepared.remove(docId);
     m_flags.remove(docId);
     m_focus.remove(docId);
+    m_live.remove(docId);
     m_tint.remove(docId);
     m_stand.remove(docId);
     m_pathToId.remove(m_idToPath.take(docId));
@@ -551,6 +556,16 @@ QColor PdfThumbnailProvider::documentTint(int docId) const {
 int PdfThumbnailProvider::focusPage(int docId) const {
     const auto f = m_focus.value(docId);
     return f ? f->load(std::memory_order_relaxed) : -1;
+}
+
+void PdfThumbnailProvider::renamed(const QString& from, const QString& to) {
+    const int docId = m_pathToId.value(from, 0);
+    if (docId == 0 || from == to) return;
+    if (const int old = m_pathToId.value(to, 0)) forgetDocument(old);
+    m_pathToId.remove(from);
+    m_pathToId.insert(to, docId);
+    m_idToPath.insert(docId, to);
+    if (const auto live = m_live.value(docId)) live->set(to);
 }
 
 int PdfThumbnailProvider::ensureDocument(const QString& pathOrUrl, int startPage) {
@@ -589,7 +604,10 @@ int PdfThumbnailProvider::startDocument(const QString& pathOrUrl, int startPage,
         auto fokus = std::make_shared<std::atomic<int>>(startPage);
         m_focus.insert(docId, fokus);
 
-        auto* task = new PdfThumbRenderTask(docId, key, fokus,
+        auto live = std::make_shared<PdfLivePath>(key);
+        m_live.insert(docId, live);
+
+        auto* task = new PdfThumbRenderTask(docId, live, fokus,
                                             kThumbWidthPx, kJpegQuality,
                                             m_store, flag, readCache);
         task->setAutoDelete(true);

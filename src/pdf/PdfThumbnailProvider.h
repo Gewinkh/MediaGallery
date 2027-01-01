@@ -61,6 +61,17 @@ private:
     QByteArray                           m_previewJpeg;  // EIN Slot (s. o.)
 };
 
+// Der Pfad eines Laufs, der umbenannt werden darf, während der Lauf noch wartet oder die Datei erst später öffnet.
+class PdfLivePath {
+public:
+    explicit PdfLivePath(QString p) : m_path(std::move(p)) {}
+    QString get() const { const QMutexLocker l(&m_lock); return m_path; }
+    void    set(const QString& p) { const QMutexLocker l(&m_lock); m_path = p; }
+private:
+    mutable QMutex m_lock;
+    QString        m_path;
+};
+
 // Rendert ALLE Seiten EINES PDFs in den Store, jede Seite als JPEG; liegt eine Seite im Plattencache, wird sie nur
 // gelesen, und erst die erste fehlende oeffnet das Dokument. `readCache` aus, wenn sich der Inhalt hinter demselben
 // Pfad geaendert hat - die Aenderungszeit kann dabei gleich bleiben.
@@ -72,8 +83,9 @@ class PdfThumbRenderTask : public QObject, public QRunnable {
 public:
     using CancelFlag = std::shared_ptr<std::atomic<bool>>;
     using FocusPage  = std::shared_ptr<std::atomic<int>>;
+    using LivePath   = std::shared_ptr<PdfLivePath>;
 
-    PdfThumbRenderTask(int docId, QString localPath, FocusPage focus,
+    PdfThumbRenderTask(int docId, LivePath localPath, FocusPage focus,
                        int targetWidth, int jpegQuality,
                        std::shared_ptr<PdfThumbStore> store, CancelFlag cancel,
                        bool readCache = true);
@@ -92,7 +104,7 @@ private:
     }
 
     int       m_docId;
-    QString   m_path;
+    LivePath  m_path;
     FocusPage m_focus;
     int       m_targetWidth;
     int     m_quality;
@@ -157,6 +169,9 @@ public:
     // docId fuer den URL-Aufbau: "image://pdfthumb/<docId>/<page>".
     Q_INVOKABLE int ensureDocument(const QString& pathOrUrl, int startPage = 0);
 
+    // Dieselbe Datei unter neuem Namen: docId, Vorschauen und ein laufender Lauf bleiben.
+    Q_INVOKABLE void renamed(const QString& from, const QString& to);
+
     // Ein atomarer Schreibzugriff - darf bei jedem Rollschritt kommen.
     Q_INVOKABLE void setFocusPage(int docId, int page);
     //  Nur zum Nachsehen (Tests): welche Seite zuletzt gemeldet wurde.
@@ -201,6 +216,7 @@ private:
     QSet<int>               m_prepared;    // docIds, fuer die bereits ein Task lief
     QHash<int, CancelFlag>  m_flags;       // docId -> kooperatives Abbruch-Flag
     QHash<int, std::shared_ptr<std::atomic<int>>> m_focus;   // docId -> betrachtete Seite
+    QHash<int, std::shared_ptr<PdfLivePath>> m_live;         // docId -> Pfad des Laufs
     QHash<int, QColor>      m_tint;        // docId -> Grundton der ersten Seite
     QHash<int, QString>     m_stand;       // docId -> Groesse und Aenderungszeit beim Start des Laufs
     QList<int>              m_lruOrder;    // LRU-Reihenfolge der docIds (alt -> neu)

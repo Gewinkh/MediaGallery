@@ -398,6 +398,21 @@ void ViewerController::retirePdfDocument(QObject* pdfDocument) {
     PdfDocShare::retire(pdfDocument);
 }
 
+void ViewerController::renamedPdfDocument(QObject* pdfDocument, const QString& from, const QString& to) {
+    PdfDocShare::renamed(pdfDocument, to);
+    //  Was unter dem alten Namen noch läuft, kommt unter ihm an und wird nicht mehr gehört: neu anfragen.
+    const QSet<int> asked = m_linksRequested.take(from);
+    const QHash<int, QVariantList> known = m_pageLinks.take(from);
+    m_linkQueue.remove(from);
+    if (m_cacheOrder.removeAll(from) > 0) insertIntoCache(to, m_annCache.take(from));
+    else                                  requestPdfAnnotations(to);
+    m_pageLinks.insert(to, known);
+    for (int page : asked) {
+        if (known.contains(page)) m_linksRequested[to].insert(page);
+        else                      requestPdfPageLinks(to, page);
+    }
+}
+
 //  Asynchrone Anforderung (aus QML). Blockiert nie den GUI-Thread.
 void ViewerController::requestPdfAnnotations(const QString& filePathOrUrl) {
     const QString path = mg::toLocalPath(filePathOrUrl);

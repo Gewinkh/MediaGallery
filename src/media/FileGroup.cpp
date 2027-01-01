@@ -42,15 +42,27 @@ QString hiddenName(const QString& path, QLatin1String role) {
 
 }  // namespace
 
-QStringList companions(const QString& file) {
-    return { mg::editsidecar::pfad(file), mg::editsidecar::altPfad(file), file + QStringLiteral(".bak") };
+QStringList companions(const QString& file, bool pages) {
+    QStringList out{ mg::editsidecar::pfad(file), mg::editsidecar::altPfad(file), file + QStringLiteral(".bak") };
+    // Ursprüngliche Seiten, deren Notizen und eingefügte Seiten: nur zusammen lässt sich der Stand wiederherstellen.
+    if (pages) {
+        const QString orig = file + QStringLiteral(".mgorig");
+        out << orig << mg::editsidecar::pfad(orig) << file + QStringLiteral(".mgpages.pdf");
+    }
+    return out;
 }
 
-bool occupied(const QString& target) {
+bool occupied(const QString& target, bool pages) {
     if (QFileInfo::exists(target)) return true;
-    for (const QString& c : companions(target))
+    for (const QString& c : companions(target, pages))
         if (QFileInfo::exists(c)) return true;
     return false;
+}
+
+QString notesOwner(const QString& path) {
+    for (const char* end : { ".mgorig.mgedit", ".mgedit", ".mgedit.json", ".mgorig", ".mgpages.pdf" })
+        if (path.endsWith(QLatin1String(end))) return path.chopped(qsizetype(qstrlen(end)));
+    return {};
 }
 
 QStringList withoutCompanions(const QStringList& paths) {
@@ -63,13 +75,13 @@ QStringList withoutCompanions(const QStringList& paths) {
     return out;
 }
 
-Transfer::Transfer(QString from, QString to, bool replace)
-    : m_from(std::move(from)), m_to(std::move(to)), m_replace(replace) {}
+Transfer::Transfer(QString from, QString to, bool replace, bool pages)
+    : m_from(std::move(from)), m_to(std::move(to)), m_replace(replace), m_pages(pages) {}
 
 QList<Transfer::Member> Transfer::members() const {
     QList<Member> out;
-    const QStringList von = QStringList{ m_from } + companions(m_from);
-    const QStringList nach = QStringList{ m_to } + companions(m_to);
+    const QStringList von = QStringList{ m_from } + companions(m_from, m_pages);
+    const QStringList nach = QStringList{ m_to } + companions(m_to, m_pages);
     for (qsizetype i = 0; i < von.size(); ++i) {
         const QFileInfo fi(von.at(i));
         if (fi.isFile())
@@ -89,8 +101,8 @@ bool Transfer::setAside(const QString& path) {
 }
 
 bool Transfer::clearTarget() {
-    if (!m_replace) return !occupied(m_to);
-    for (const QString& p : QStringList{ m_to } + companions(m_to)) {
+    if (!m_replace) return !occupied(m_to, m_pages);
+    for (const QString& p : QStringList{ m_to } + companions(m_to, m_pages)) {
         const QFileInfo fi(p);
         if (!fi.exists()) continue;
         // Ein Ordner dieses Namens ist keine ersetzbare Datei.

@@ -367,6 +367,18 @@ void ImageEditController::setDocument(const QString& pathOrUrl) {
         loadOverlay(m_docPath);
 }
 
+bool ImageEditController::startRename() {
+    m_document.setStays(!m_docPath.isEmpty());
+    return !m_docPath.isEmpty();
+}
+
+void ImageEditController::endRename(const QString& path) {
+    m_document.setStays(false);
+    if (path.isEmpty()) return;
+    m_docPath = path;
+    m_document.setPath(path);
+}
+
 void ImageEditController::releaseDocument() {
     if (m_docPath.isEmpty())
         return;

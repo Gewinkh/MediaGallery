@@ -84,6 +84,21 @@ Item {
         else root._scrollTo(view.positionOfSourceLine(line))
     }
 
+    //  Umbenennen aus dem Namensfeld; die Ansicht ist schon umgezogen, wenn `source` folgt.
+    function startRename() { return view.startRename() }
+    function endRename(path) {
+        if (path.length === 0) return
+        view.endRename(path)
+        root._shownSource = path
+        root.source = path
+    }
+    //  Neu geladen, wo die Datei dafuer geschlossen werden muss: `line` bleibt oben stehen.
+    function moveTo(path, line) {
+        root._shownSource = path
+        root._keepLine = line
+        root.source = path
+    }
+
     function _openLink(link) {
         const r = view.resolveLink(link)
         if (r.kind === "details") {

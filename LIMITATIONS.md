@@ -242,10 +242,25 @@ Why: the editor would write to the old folder afterwards. This also holds while 
 searchable* is still running for that file, and for a file that *Replace* would remove.
 Workaround: save or close the file, then move it. A file that is fully saved closes by itself.
 
-**Renaming or deleting a file, or renaming its folder, while the file is open in an editor can lose your next changes.**
-Why: the editor keeps the old name. Changes to a Word document can then no longer be saved, a text file reappears under
-its old name, and new notes on a picture are written next to the old name.
-Workaround: close the file before you rename or delete it.
+**A file with unsaved changes in an editor cannot be renamed or deleted either, and neither can its folder.**
+Why: the editor would write the file back under its old name. This also holds for its notes, and while a save, an export
+or a copy to another drive is running. The status line names the file; when several files are deleted, the others go.
+Workaround: save or close the file first. A file that is fully saved closes by itself.
+
+**On Windows, renaming a file in its own title bar reopens it: its undo history ends there.**
+Why: Windows does not rename a file that a program holds open, so it is closed and opened again under the new name. Text,
+Markdown, PDF, video and audio continue at the same place; Word files, tables, HTML and pictures start at the top. On
+Linux and macOS the file stays open and nothing reloads, unless it is still loading at that moment.
+Workaround: rename before you start editing.
+
+**A file cannot get a name that leftover notes or a backup still use.**
+Why: it would take over notes that belong to another file.
+Workaround: turn on *Show all files* and delete the leftover, or choose another name.
+
+**`Ctrl+Z` for several deleted files stops when one of them is no longer in the trash, or when its name is taken.**
+Why: undo brings back all of them or none, and it does not skip to an older step.
+Workaround: make the name free. If the file is gone from the trash, restore the others from the trash by hand; opening
+another folder clears the undo history.
 
 **A folder you have emptied can still hold a `<Folder>.mgstore`.**
 Why: when the last file leaves, only the tags of the files that left go with it. Categories and tags you created there

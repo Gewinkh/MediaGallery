@@ -54,6 +54,10 @@ public:
 
     QString source() const { return m_source; }
     void setSource(const QString& pathOrUrl);
+    // Umbenennen aus dem Namensfeld: `startRename` hält den Stand fest (false: gerade wird gelesen, dann neu öffnen),
+    // `endRename` zeigt auf den neuen Pfad; leer = es blieb beim alten.
+    Q_INVOKABLE bool startRename();
+    Q_INVOKABLE void endRename(const QString& path);
     qreal contentY() const { return m_contentY; }
     void setContentY(qreal y);
     qreal zoom() const { return m_zoom; }

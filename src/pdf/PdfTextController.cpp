@@ -84,6 +84,13 @@ void PdfTextController::prepare(const QString& pathOrUrl) {
     m_pool.start(new PdfLoadTask(this, local, m_generation));
 }
 
+void PdfTextController::renamed(const QString& path) {
+    if (!m_activePath.isEmpty()) m_activePath = path;
+    if (m_pendingPath.isEmpty()) return;
+    m_pendingPath.clear();                  // der laufende Vorgang öffnet womöglich noch den alten Namen
+    prepare(path);
+}
+
 void PdfTextController::reload() {
     // `prepare` kehrt bei gleichem Pfad sofort zurück. Wurde die DATEI selbst umgeschrieben (Seitenoperationen,
     // neue Textebene), muss sie trotzdem neu gelesen werden - sonst arbeiten Auswahl und Suche auf dem alten Stand.

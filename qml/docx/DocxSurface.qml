@@ -20,6 +20,9 @@ Item {
     property bool findVisible: false
 
     onSourceChanged: editCtl.source = root.source
+    //  Umbenennen aus dem Namensfeld; der Controller ist schon umgezogen, wenn `source` folgt.
+    function startRename() { return editCtl.startRename() }
+    function endRename(path) { editCtl.endRename(path); if (path.length > 0) root.source = path }
 
     component RevBtn: Rectangle {
         property string label: ""

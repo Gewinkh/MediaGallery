@@ -361,6 +361,14 @@ void TiledImageItem::setSource(const QString& s) {
     requestDecode();
 }
 
+void TiledImageItem::renamed(const QString& path) {
+    if (path == m_source) return;
+    m_source = path;
+    emit sourceChanged();
+    // Eine laufende Aufgabe öffnet womöglich noch den alten Namen.
+    if (m_status == Loading) requestDecode();
+}
+
 void TiledImageItem::setDecodeSize(qreal d) {
     if (qFuzzyCompare(d + 1, m_decodeSize + 1)) return;
     m_decodeSize = d;

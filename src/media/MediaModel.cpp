@@ -1469,34 +1469,71 @@ static bool usableName(const QString& name) {
     return !t.contains(QLatin1Char('/')) && !t.contains(QLatin1Char('\\'));
 }
 
-void MediaModel::renameItem(const QString& filePath, const QString& newBaseName) {
-    const int row = rowForPath(filePath);
-    if (row < 0 || !isFileRow(row)) return;
+void MediaModel::clearRefusals() {
+    m_refusals.clear();
+    m_heldByEditor.clear();
+}
 
-    if (!usableName(newBaseName)) return;
-    const QString trimmed = newBaseName.trimmed();
+void MediaModel::refuse(const char* key, const QStringList& names) {
+    const QString k = QLatin1String(key);
+    const qsizetype at = m_refusals.indexOf(k);
+    if (at < 0)                m_refusals << k << names.join(QStringLiteral(", "));
+    else if (!names.isEmpty()) m_refusals[at + 1] += QStringLiteral(", ") + names.join(QStringLiteral(", "));
+}
+
+QStringList MediaModel::stillHeld(const QStringList& paths) {
+    QStringList ask = paths;
+    for (const QString& p : paths) {
+        ask += mg::filegroup::companions(p, true);
+        // Notizen gehören dem Editor ihrer Datei: der schriebe sie sonst wieder hin.
+        if (const QString owner = mg::filegroup::notesOwner(p); !owner.isEmpty()) ask += owner;
+    }
+    QStringList held;
+    // Eine laufende Kopie braucht Quelle und Ziel bis zum Schluss.
+    for (const PendingTransfer& t : std::as_const(m_transferTargets))
+        for (const QString& f : { t.op.path, t.op.movedTo })
+            if (!f.isEmpty() && std::any_of(ask.cbegin(), ask.cend(), [&](const QString& p) {
+                    return f == p || f.startsWith(p + QLatin1Char('/')); })) held.append(f);
+    if (held.isEmpty()) held = mg::OpenDocument::vacate(ask);
+    // Unter einem Ordner mit dem Weg dorthin, sonst sucht man die Datei in der falschen Ebene.
+    for (QString& h : held) {
+        QString name = QFileInfo(h).fileName();
+        for (const QString& p : paths)
+            if (h.startsWith(p + QLatin1Char('/'))) name = QFileInfo(p).fileName() + h.mid(p.size());
+        h = name;
+    }
+    held.removeDuplicates();
+    if (!held.isEmpty()) m_heldByEditor = held.join(QStringLiteral(", "));
+    return held;
+}
+
+QString MediaModel::renameItem(const QString& filePath, const QString& newBaseName) {
+    clearRefusals();
+    if (!isFileRow(rowForPath(filePath))) return {};
 
     const QFileInfo fi(filePath);
-    const QString ext     = fi.suffix();
-    const QString newName = ext.isEmpty() ? trimmed : (trimmed + QChar('.') + ext);
     const QString oldName = fi.fileName();
-    if (newName == oldName) return;
+    const auto stop = [&](const char* key, const QStringList& names) {
+        refuse(key, names);
+        emit fileActionRefused();
+        return QString();
+    };
+    if (!usableName(newBaseName)) return stop("FileRenameInvalid", { oldName });
+    const QString ext     = fi.suffix();
+    const QString newName = newBaseName.trimmed() + (ext.isEmpty() ? QString() : QLatin1Char('.') + ext);
+    if (newName == oldName) return filePath;
 
     const QString newPath = QDir(fi.absolutePath()).filePath(newName);
-    if (QFileInfo::exists(newPath)) return;        // Kollision: still ignorieren
+    if (mg::filegroup::occupied(newPath, true) || m_transferTargets.contains(newPath))
+        return stop("FileRenameTaken", { newName });
+    if (const QStringList held = stillHeld({ filePath }); !held.isEmpty()) return stop("FileRenameHeld", held);
 
     ++m_suppressWatch;
-    const bool ok = QFile::rename(filePath, newPath);
-    if (!ok) { --m_suppressWatch; return; }
-    // Begleitdateien heissen mit, sonst verwaisten die Notizen.
-    const QString begleit[][2] = {
-        { mg::editsidecar::pfad(filePath),    mg::editsidecar::pfad(newPath) },
-        { mg::editsidecar::altPfad(filePath), mg::editsidecar::altPfad(newPath) },
-        { filePath + QStringLiteral(".bak"),  newPath + QStringLiteral(".bak") },
-    };
-    for (const auto& b : begleit)
-        if (QFileInfo::exists(b[0]) && !QFileInfo::exists(b[1])) QFile::rename(b[0], b[1]);
+    const bool ok = mg::filegroup::Transfer(filePath, newPath, false, true).rename()
+                    == mg::filegroup::Transfer::Result::Done;
+    if (!ok) { --m_suppressWatch; return stop("FileRenameFailed", { oldName }); }
 
+    const int row = rowForPath(filePath);
     // Im Sidecar des Ordners, dem die Datei gehoert.
     if (JsonStorage* st = storageForScope(m_items.at(row).scope)) {
         st->renameFile(oldName, newName);
@@ -1504,6 +1541,16 @@ void MediaModel::renameItem(const QString& filePath, const QString& newBaseName)
     }
     --m_suppressWatch;
 
+    renameRow(filePath, newPath);
+    const QStringList von = mg::filegroup::companions(filePath, true), nach = mg::filegroup::companions(newPath, true);
+    for (qsizetype i = 0; i < von.size(); ++i) renameRow(von.at(i), nach.at(i));
+    followRename(filePath, newPath);
+    return newPath;
+}
+
+void MediaModel::renameRow(const QString& oldPath, const QString& newPath) {
+    const int row = rowForPath(oldPath);
+    if (row < 0) return;
     MediaItem& it = m_items[row];
     m_pathToRow.remove(it.filePath);
     it.filePath    = newPath;
@@ -1516,89 +1563,201 @@ void MediaModel::renameItem(const QString& filePath, const QString& newBaseName)
     emitRow(row, { FilePathRole, FileNameRole, DisplayNameRole, ThumbUrlRole, ThumbStateRole });
 }
 
-// Kein Zeilen-/Modellanteil - den macht der Aufrufer, damit Loeschen und
-// Wiederholen denselben Kern nutzen.
-bool MediaModel::trashFile(const QString& filePath, FileOp* op) {
-    const QFileInfo info(filePath);
-    const QString name   = info.fileName();
-    const QString folder = info.absolutePath();
+// Die Schritte auf den Stapeln kennen nur Pfade. Vom neuesten zum ältesten: vor dem Löschen oder Verschieben der Datei
+// hieß unter dem Namen etwas anderes oder lag sie woanders.
+void MediaModel::followRename(QString from, QString to) {
+    const QString start = from, ende = to;
+    const auto moved = [&](QString& p) {
+        if (p == from)                              p = to;
+        else if (p.startsWith(from + QLatin1Char('/'))) p = to + p.mid(from.size());
+        else if (const qsizetype i = mg::filegroup::companions(from, true).indexOf(p); i >= 0)
+            p = mg::filegroup::companions(to, true).at(i);
+    };
+    for (auto op = m_undoOps.rbegin(); op != m_undoOps.rend(); ++op) {
+        const bool self = op->movedTo == from;
+        moved(op->movedTo);
+        if (self || op->path == from || from.startsWith(op->path + QLatin1Char('/'))) break;
+        moved(op->path);
+        for (auto& e : op->extras) moved(e.first);
+    }
+    from = start;
+    to   = ende;
+    for (auto op = m_redoOps.rbegin(); op != m_redoOps.rend(); ++op) {
+        const bool self = op->path == from;
+        moved(op->path);
+        if (op->kind != FileOp::Kind::Move) { if (self) break; continue; }
+        if (!self) { moved(op->movedTo); continue; }
+        from = op->movedTo;
+        to   = QDir(QFileInfo(from).absolutePath()).filePath(QFileInfo(op->path).fileName());
+        op->movedTo = to;
+    }
+}
 
-    op->kind = FileOp::Kind::Delete;
-    op->path = filePath;
-    op->trashPath.clear();
-    op->sidecarPath.clear();
-    op->sidecarTrashPath.clear();
-    op->bakPath.clear();
-    op->bakTrashPath.clear();
-    // Vor dem Loeschen sichern - danach sind sie weg.
-    collectMetaAt(folder, name, op);
+namespace {
+using Paare = QList<std::pair<QString, QString>>;
 
+// Alle oder keines: scheitert eines, liegen die übrigen wieder am alten Ort.
+std::error_code renameAll(const Paare& paare) {
+    const auto rename = [](const QString& von, const QString& nach) {
+        // Nicht QFile::rename: über eine Dateisystemgrenze kopierte das in diesem Faden.
+        std::error_code ec;
+        if (QFileInfo::exists(nach)) return std::make_error_code(std::errc::file_exists);
+        std::filesystem::rename(QFileInfo(von).filesystemFilePath(), QFileInfo(nach).filesystemFilePath(), ec);
+        return ec;
+    };
+    for (qsizetype i = 0; i < paare.size(); ++i) {
+        const std::error_code ec = rename(paare.at(i).first, paare.at(i).second);
+        if (!ec) continue;
+        while (--i >= 0)
+            if (rename(paare.at(i).second, paare.at(i).first))
+                qWarning("Ruecknahme gescheitert, die Datei liegt weiter unter %s", qPrintable(paare.at(i).second));
+        return ec;
+    }
+    return {};
+}
+}  // namespace
+
+namespace {
+// Darf das Original nicht weg, kopiert Qt es nur und meldet trotzdem Erfolg.
+bool reallyTrash(const QString& path, QString* korb) {
+    if (!QFile::moveToTrash(path, korb)) { korb->clear(); return false; }
+    if (!QFileInfo::exists(path)) return true;
+    if (QFileInfo(*korb).isFile()) QFile::remove(*korb);
+    korb->clear();
+    return false;
+}
+}  // namespace
+
+// Vom Papierkorb zurück; eine dort inzwischen gelöschte Begleitdatei hält die Datei selbst nicht auf.
+QList<std::pair<QString, QString>> MediaModel::wayBack(const FileOp& op) {
+    Paare out{ { op.trashPath, op.path } };
+    for (const auto& [pfad, korb] : op.extras)
+        if (QFileInfo::exists(korb)) out.append({ korb, pfad });
+    return out;
+}
+
+// Nur die Platte, alles oder nichts. Zeilen und Metadaten macht `bookTrash`.
+bool MediaModel::trashOnDisk(FileOp& op, bool orForever) {
+    op.trashPath.clear();
+    op.extras.clear();
+    const QStringList mit = op.kind == FileOp::Kind::Delete ? mg::filegroup::companions(op.path, true) : QStringList();
     // Watcher unterdruecken: das Loeschen loeste sonst einen ganzen Reload aus.
     ++m_suppressWatch;
-    // Bevorzugt Papierkorb; ohne ihn gibt es keinen Rueckweg und damit kein Undo.
-    QString inTrash;
-    bool ok = QFile::moveToTrash(filePath, &inTrash);
-    if (ok)
-        op->trashPath = inTrash;
-    else
-        ok = QFile::remove(filePath);
-    if (ok) {
-        // Editor-Beidatei mit entsorgen; ein alter Name kommt nur noch vor,
-        // solange die Datei seit der Umstellung nicht gespeichert wurde.
-        QString sidecar = mg::editsidecar::pfad(filePath);
-        if (!QFile::exists(sidecar)) sidecar = mg::editsidecar::altPfad(filePath);
-        if (QFile::exists(sidecar)) {
-            op->sidecarPath = sidecar;
-            QString sidecarTrash;
-            if (QFile::moveToTrash(sidecar, &sidecarTrash))
-                op->sidecarTrashPath = sidecarTrash;
-            else
-                QFile::remove(sidecar);
-        }
-        // Auch die DOCX-Sicherung - ueber den Papierkorb, damit Strg+Z sie zusammen
-        // mit der Datei zurueckholt.
-        const QString bak = filePath + QStringLiteral(".bak");
-        if (QFile::exists(bak)) {
-            op->bakPath = bak;
-            QString bakTrash;
-            if (QFile::moveToTrash(bak, &bakTrash))
-                op->bakTrashPath = bakTrash;
-            else
-                QFile::remove(bak);
-        }
-        dropMetaAt(folder, name);
+    bool ok = reallyTrash(op.path, &op.trashPath);
+    // Ohne Papierkorb gibt es keinen Rueckweg und damit kein Undo.
+    const bool endgueltig = !ok && orForever;
+    if (endgueltig) ok = QFile::remove(op.path);
+    for (const QString& c : mit) {
+        if (!ok || !QFileInfo::exists(c)) continue;
+        QString korb;
+        if (!endgueltig && reallyTrash(c, &korb)) { op.extras.append({ c, korb }); continue; }
+        if (op.trashPath.isEmpty()) { QFile::remove(c); continue; }
+        renameAll(wayBack(op));
+        ok = false;
     }
     --m_suppressWatch;
     return ok;
 }
 
-int MediaModel::restoreFile(const FileOp& op) {
-    if (op.trashPath.isEmpty() || !QFile::exists(op.trashPath))
-        return 2;
-    // Steht dort inzwischen wieder etwas, wird nichts ueberschrieben.
-    if (QFileInfo::exists(op.path) || m_transferTargets.contains(op.path))
-        return 2;
+void MediaModel::bookTrash(FileOp& op) {
+    const QFileInfo info(op.path);
+    if (op.kind == FileOp::Kind::Folder) {
+        // Der Ordner ist weg - sein Aufklapp-Zustand auch.
+        const QString prefix = op.path + QLatin1Char('/');
+        m_expanded.removeIf([&](const QString& p) { return p == op.path || p.startsWith(prefix); });
+        emit folderTrashed(op.path);
+        return;
+    }
+    // In einer Gruppe kann der Ordner selbst schon mit weg sein; seine Ablage liegt dann im Papierkorb.
+    if (op.kind == FileOp::Kind::Delete && info.dir().exists()) {
+        ++m_suppressWatch;
+        dropMetaAt(info.absolutePath(), info.fileName());
+        --m_suppressWatch;
+    }
+    dropRowFor(op.path);
+    for (const auto& e : std::as_const(op.extras)) dropRowFor(e.first);
+    if (op.kind == FileOp::Kind::Delete) invalidateFolderCount(info.absolutePath());
+}
+
+// 0 fertig, 2 verloren, 3 die Kopie läuft, 4 geht jetzt nicht und nichts ist geändert.
+int MediaModel::restoreTrashed(const QVector<FileOp>& batch) {
+    QStringList names, lost, taken, paths;
+    Paare paare;
+    bool ordner = false;
+    // Rückwärts: ein mitgelöschter Ordner muss vor den Dateien darin wieder stehen.
+    for (auto op = batch.crbegin(); op != batch.crend(); ++op) {
+        const QString name = QFileInfo(op->path).fileName();
+        names << name;
+        paths << op->path;
+        if (op->trashPath.isEmpty() || !QFileInfo::exists(op->trashPath)) lost << name;
+        const QString owner = op->kind == FileOp::Kind::Companion ? mg::filegroup::notesOwner(op->path) : QString();
+        // Neue Notizen seit dem Löschen zählen auch, wenn sie im anderen Format liegen.
+        const bool belegt = op->kind == FileOp::Kind::Delete
+            ? mg::filegroup::occupied(op->path, true)
+            : QFileInfo::exists(op->path)
+              || (!owner.isEmpty() && (QFileInfo::exists(mg::editsidecar::pfad(owner))
+                                       || QFileInfo::exists(mg::editsidecar::altPfad(owner))));
+        if (belegt || m_transferTargets.contains(op->path)) taken << name;
+        paare += wayBack(*op);
+        ordner |= op->kind == FileOp::Kind::Folder;
+    }
+    if (!lost.isEmpty()) {
+        refuse("FileUndoLost", lost);
+        return lost.size() == batch.size() ? 2 : 4;
+    }
+    if (!taken.isEmpty()) { refuse("FileUndoTaken", taken); return 4; }
+    if (const QStringList held = stillHeld(paths); !held.isEmpty()) { refuse("FileNotesHeld", held); return 4; }
 
     ++m_suppressWatch;
-    // Nicht QFile::rename: liegt der Papierkorb auf einem anderen Dateisystem, kopierte das in diesem Faden.
-    std::error_code ec;
-    std::filesystem::rename(QFileInfo(op.trashPath).filesystemFilePath(),
-                            QFileInfo(op.path).filesystemFilePath(), ec);
-    if (!ec) {
-        if (!op.sidecarTrashPath.isEmpty() && QFile::exists(op.sidecarTrashPath)
-            && !QFileInfo::exists(op.sidecarPath)) {
-            if (!QFile::rename(op.sidecarTrashPath, op.sidecarPath))
-                QFile::copy(op.sidecarTrashPath, op.sidecarPath);
-        }
-        if (!op.bakTrashPath.isEmpty() && QFile::exists(op.bakTrashPath)
-            && !QFileInfo::exists(op.bakPath)) {
-            if (!QFile::rename(op.bakTrashPath, op.bakPath))
-                QFile::copy(op.bakTrashPath, op.bakPath);
-        }
-    }
+    const std::error_code ec = renameAll(paare);
     --m_suppressWatch;
-    if (ec) { startUndoCopy(op, op.trashPath); return 3; }
-    bookUndo(op);
+    if (ec == std::errc::cross_device_link && !ordner) { startUndoCopy(batch, paare); return 3; }
+    if (ec) { refuse("FileUndoFailed", names); return 4; }
+    for (const FileOp& op : batch) {
+        if (op.kind == FileOp::Kind::Folder) { emit folderRestored(op.path); continue; }
+        bookUndo(op);
+        adoptFile(op.path);
+    }
+    if (ordner) reload();
+    return 0;
+}
+
+// Wie `restoreTrashed`, in die andere Richtung.
+int MediaModel::trashAgain(QVector<FileOp>& batch) {
+    QStringList lost, paths;
+    bool nurNotizen = true;
+    for (const FileOp& op : std::as_const(batch)) {
+        if (!QFileInfo::exists(op.path)) lost << QFileInfo(op.path).fileName();
+        paths << op.path;
+        nurNotizen &= op.kind == FileOp::Kind::Companion;
+    }
+    if (!lost.isEmpty()) {
+        refuse("FileRedoLost", lost);
+        return lost.size() == batch.size() ? 2 : 4;
+    }
+    if (const QStringList held = stillHeld(paths); !held.isEmpty()) {
+        refuse(nurNotizen ? "FileNotesHeld" : "FileDeleteHeld", held);
+        return 4;
+    }
+    // Vor dem ersten Löschen: mit dem Ordner ginge die Ablage seiner Dateien.
+    for (FileOp& op : batch)
+        if (op.kind == FileOp::Kind::Delete)
+            collectMetaAt(QFileInfo(op.path).absolutePath(), QFileInfo(op.path).fileName(), &op);
+    for (qsizetype i = 0; i < batch.size(); ++i) {
+        // Ein Wiederholen ohne Papierkorb wäre endgültig, der Schritt käme nie zurück.
+        if (trashOnDisk(batch[i], false)) continue;
+        refuse("FileDeleteFailed", { QFileInfo(batch.at(i).path).fileName() });
+        ++m_suppressWatch;
+        while (--i >= 0) renameAll(wayBack(batch.at(i)));
+        --m_suppressWatch;
+        return 4;
+    }
+    bool ordner = false;
+    for (FileOp& op : batch) {
+        bookTrash(op);
+        ordner |= op.kind == FileOp::Kind::Folder;
+    }
+    if (ordner) reload();
     return 0;
 }
 
@@ -1940,6 +2099,7 @@ int MediaModel::createFolder(const QString& parentFolder, const QString& name) {
 }
 
 int MediaModel::renameFolder(const QString& folderPath, const QString& newName) {
+    clearRefusals();
     const int row = rowForPath(folderPath);
     const MediaItem* it = itemAt(row);
     if (!it || !it->isFolder())      return 3;
@@ -1949,7 +2109,12 @@ int MediaModel::renameFolder(const QString& folderPath, const QString& newName) 
     const QString trimmed = newName.trimmed();
     if (trimmed == fi.fileName())    return 0;      // nichts zu tun
     const QString target = QDir(fi.absolutePath()).filePath(trimmed);
-    if (QFileInfo::exists(target))   return 2;
+    if (QFileInfo::exists(target) || m_transferTargets.contains(target)) return 2;
+    if (const QStringList held = stillHeld({ folderPath }); !held.isEmpty()) {
+        refuse("FileRenameHeld", held);
+        emit fileActionRefused();
+        return 4;
+    }
 
     ++m_suppressWatch;
     const bool ok = QDir().rename(folderPath, target);
@@ -1966,53 +2131,42 @@ int MediaModel::renameFolder(const QString& folderPath, const QString& newName) 
 
     // Der Aufklapp-Zustand haengt an Pfaden - mitsamt Enkeln umhaengen.
     remapExpanded(folderPath, target);
+    followRename(folderPath, target);
     reload();
     emit folderRenamed(folderPath, target);
     return 0;
 }
 
-bool MediaModel::trashFolderAt(const QString& folderPath, bool reloadNow) {
-    FileOp op;
-    op.kind = FileOp::Kind::Folder;
-    op.path = folderPath;
-
-    ++m_suppressWatch;
-    QString inTrash;
-    bool ok = QFile::moveToTrash(folderPath, &inTrash);
-    if (ok) op.trashPath = inTrash;
-    // Kein Fallback auf rekursives Loeschen: ohne Papierkorb gibt es keinen Rueckweg.
-    --m_suppressWatch;
-    if (!ok) return false;
-
-    // Der Ordner ist weg - sein Aufklapp-Zustand auch.
-    const QString prefix = folderPath + QLatin1Char('/');
-    QSet<QString> keep;
-    for (const QString& p : std::as_const(m_expanded))
-        if (p != folderPath && !p.startsWith(prefix)) keep.insert(p);
-    m_expanded = keep;
-
-    // reloadNow == false kommt aus deleteSelected: ein Reload je Ordner haette den
-    // naechsten unauffindbar gemacht.
-    if (reloadNow) reload();
-    pushUndo(op);
-    emit folderTrashed(folderPath);
-    return true;
-}
-
 bool MediaModel::deleteFolder(const QString& folderPath) {
-    const int row = rowForPath(folderPath);
-    const MediaItem* it = itemAt(row);
+    clearRefusals();
+    const MediaItem* it = itemAt(rowForPath(folderPath));
     if (!it || !it->isFolder()) return false;
-    return trashFolderAt(folderPath, /*reloadNow=*/true);
+    const bool ok = deletePath(folderPath, 0);
+    if (ok) reload();
+    else    emit fileActionRefused();
+    return ok;
 }
 
-bool MediaModel::pushUndo(const FileOp& op) {
+qsizetype MediaModel::stepStart(const QVector<FileOp>& stack) {
+    qsizetype i = stack.size() - 1;
+    if (const int group = stack.last().group; group != 0)
+        while (i > 0 && stack.at(i - 1).group == group) --i;
+    return i;
+}
+
+void MediaModel::pushUndo(const FileOp& op, bool redo) {
     m_undoOps.push_back(op);
-    if (m_undoOps.size() > kMaxFileOps)
-        m_undoOps.removeFirst();
-    m_redoOps.clear();          // neue Tat -> der Redo-Zweig ist überholt
+    // Ein Schritt ist auch eine Gruppe; ihr Anfang allein ließe sich nicht mehr im Ganzen zurücknehmen.
+    const auto next = [this](qsizetype i) {
+        const int group = m_undoOps.at(i++).group;
+        while (group != 0 && i < m_undoOps.size() && m_undoOps.at(i).group == group) ++i;
+        return i;
+    };
+    int steps = 0;
+    for (qsizetype i = 0; i < m_undoOps.size(); i = next(i)) ++steps;
+    if (steps > kMaxFileOps) m_undoOps.remove(0, next(0));
+    if (!redo) m_redoOps.clear();          // neue Tat -> der Redo-Zweig ist überholt
     emit fileHistoryChanged();
-    return true;
 }
 
 template <typename Menge>
@@ -2090,7 +2244,7 @@ int MediaModel::startTransfer(const QString& filePath, const QString& destFolder
         ++m_suppressWatch;
         const Result r = gruppe->rename();
         --m_suppressWatch;
-        if (r == Result::Done) { bookTransfer(op, true, ziel); return 0; }
+        if (r == Result::Done) { bookTransfer(op, true, ziel, redo); return 0; }
         if (r == Result::Failed) return 2;
     }
     // Kopie oder anderes Dateisystem: das dauert so lange, wie die Platte braucht (500 MB auf einen Stick
@@ -2118,7 +2272,7 @@ void MediaModel::ensureTransferPool() {
     m_transferCancel = std::make_shared<std::atomic<bool>>(false);
 }
 
-void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder) {
+void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder, bool redo) {
     if (move) {
         const QFileInfo src(op.path);
         const QFileInfo dst(op.movedTo);
@@ -2128,7 +2282,7 @@ void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder) {
         restoreMetaAt(dst.absolutePath(), dst.fileName(), op);
         --m_suppressWatch;
         // Ohne Zeile ist der Ordner inzwischen verlassen, und der Rückweg gehört zum offenen Ordner.
-        if (dropRowFor(op.path)) pushUndo(op);
+        if (dropRowFor(op.path)) pushUndo(op, redo);
         for (const QString& c : mg::filegroup::companions(op.path)) dropRowFor(c);
         invalidateFolderCount(src.absolutePath());
     }
@@ -2138,7 +2292,8 @@ void MediaModel::bookTransfer(FileOp op, bool move, const QString& destFolder) {
 
 void MediaModel::finishTransfer(const QString& target, bool ok) {
     PendingTransfer lauf = m_transferTargets.take(target);
-    m_heldByEditor.clear();
+    for (const FileOp& o : std::as_const(lauf.batch)) m_transferTargets.remove(o.path);
+    clearRefusals();
     if (lauf.undo) { finishUndo(lauf, ok); return; }
     FileOp& op = lauf.op;
     const bool move = lauf.move;
@@ -2158,7 +2313,7 @@ void MediaModel::finishTransfer(const QString& target, bool ok) {
             if (src.absolutePath() == m_folder)
                 op.categoryNames = m_tagManager.categoriesForFile(src.fileName());
         }
-        bookTransfer(op, move, lauf.destFolder);
+        bookTransfer(op, move, lauf.destFolder, lauf.redo);
     }
     if (lauf.redo && !ok) {
         if (held && m_folder == lauf.openFolder) m_redoOps.push_back(op);
@@ -2348,8 +2503,8 @@ void MediaModel::setSelectedRows(const QVector<int>& sortedRows) {
 }
 
 int MediaModel::deleteSelected() {
-    // Erst Dateien, dann Ordner unter einer Gruppennummer: deleteFolder liest den
-    // Ordner neu ein, danach faende keine Datei mehr ihre Zeile.
+    clearRefusals();
+    // Erst Dateien, dann Ordner unter einer Gruppennummer.
     QStringList files, folders;
     for (int r = 0; r < m_selected.size() && r < m_items.size(); ++r) {
         if (!m_selected.at(r)) continue;
@@ -2359,53 +2514,59 @@ int MediaModel::deleteSelected() {
     if (files.isEmpty() && folders.isEmpty()) return 0;
 
     const int group = (files.size() + folders.size() > 1) ? ++m_opGroup : 0;
-    int done = 0;
-    // Die Gruppennummer wird nachtraeglich aufgedrueckt - ein Loeschen ohne
-    // Papierkorb kommt gar nicht erst auf den Stapel.
-    const auto stamp = [this, group] {
-        if (group != 0 && !m_undoOps.isEmpty())
-            m_undoOps.last().group = group;
-    };
-    for (const QString& path : std::as_const(files)) {
-        if (!deleteItem(path)) continue;
-        stamp();
-        ++done;
-    }
-    for (const QString& path : std::as_const(folders)) {
-        if (!trashFolderAt(path, /*reloadNow=*/false)) continue;
-        stamp();
-        ++done;
-    }
-    if (!folders.isEmpty())
+    int done = 0, doneFolders = 0;
+    for (const QString& path : std::as_const(files))   done += deletePath(path, group);
+    for (const QString& path : std::as_const(folders)) doneFolders += deletePath(path, group);
+    if (doneFolders > 0)
         reload();               // EINMAL, nicht je Ordner
+    done += doneFolders;
     if (done > 0)
         recountSelection();
     return done;
 }
 
 bool MediaModel::deleteItem(const QString& filePath) {
+    clearRefusals();
     if (!isFileRow(rowForPath(filePath)))
         return false;
+    const bool ok = deletePath(filePath, 0);
+    if (!ok) emit fileActionRefused();
+    return ok;
+}
 
+bool MediaModel::deletePath(const QString& path, int group) {
+    // Eine Begleitdatei in der Auswahl kann mit ihrer Datei schon weg sein.
+    const MediaItem* it = itemAt(rowForPath(path));
+    if (!it) return false;
     FileOp op;
-    if (!trashFile(filePath, &op))
+    op.kind  = it->isFolder() ? FileOp::Kind::Folder : FileOp::Kind::Delete;
+    op.path  = path;
+    op.group = group;
+    if (const QStringList held = stillHeld({ path }); !held.isEmpty()) {
+        refuse("FileDeleteHeld", held);
         return false;
-    dropRowFor(filePath);
-    invalidateFolderCount(QFileInfo(filePath).absolutePath());
-
-    // Nur was im Papierkorb liegt, ist zurueckholbar.
-    if (!op.trashPath.isEmpty()) {
-        pushUndo(op);
-    } else if (!m_undoOps.isEmpty() || !m_redoOps.isEmpty()) {
-        clearFileHistory();
     }
+    const bool file = op.kind == FileOp::Kind::Delete;
+    if (file) collectMetaAt(QFileInfo(path).absolutePath(), QFileInfo(path).fileName(), &op);
+    // Ein Ordner wird nie rekursiv geloescht: ohne Papierkorb gibt es keinen Rueckweg.
+    if (!trashOnDisk(op, file)) {
+        refuse(file ? "FileDeleteFailed" : "DeleteFolderNoTrash", { QFileInfo(path).fileName() });
+        return false;
+    }
+    bookTrash(op);
+    // Nur was im Papierkorb liegt, ist zurueckholbar.
+    if (!op.trashPath.isEmpty()) pushUndo(op);
+    else                         clearFileHistory();
     return true;
 }
 
 // Scheitert der Rueckweg, bleibt alles wie es ist.
 int MediaModel::undoMove(const FileOp& op) {
     if (op.movedTo.isEmpty() || !QFileInfo::exists(op.movedTo)
-        || !QFileInfo(QFileInfo(op.path).absolutePath()).isDir()) return 2;
+        || !QFileInfo(QFileInfo(op.path).absolutePath()).isDir()) {
+        refuse("FileUndoLost", { QFileInfo(op.path).fileName() });
+        return 2;
+    }
     if (mg::filegroup::occupied(op.path) || m_transferTargets.contains(op.path)) return 4;
     if (!releaseEditors(op.movedTo)) return 4;
 
@@ -2414,8 +2575,9 @@ int MediaModel::undoMove(const FileOp& op) {
     const Result r = mg::filegroup::Transfer(op.movedTo, op.path, false).rename();
     --m_suppressWatch;
     if (r == Result::Failed) return 4;
-    if (r == Result::NotRenamable) { startUndoCopy(op, op.movedTo); return 3; }
+    if (r == Result::NotRenamable) { startUndoCopy({ op }, {}); return 3; }
     bookUndo(op);
+    appendRowFor(op.path);
     return 0;
 }
 
@@ -2427,44 +2589,43 @@ void MediaModel::bookUndo(FileOp op) {
     restoreMetaAt(ziel.absolutePath(), ziel.fileName(), op);
     --m_suppressWatch;
     invalidateFolderCount(ziel.absolutePath());
-    if (op.kind != FileOp::Kind::Move) return;
-    invalidateFolderCount(QFileInfo(op.movedTo).absolutePath());
+    const bool move = op.kind == FileOp::Kind::Move;
+    if (move) invalidateFolderCount(QFileInfo(op.movedTo).absolutePath());
     // Der Nachleser hilft hier nicht: nach dem Rückweg gleicht der Fingerabdruck wieder dem von vorher.
     if (!m_showAllFiles || m_fillTimer.isActive() || hasMoreToFill()) return;
-    for (const QString& c : mg::filegroup::companions(op.path)) adoptFile(c);
+    for (const QString& c : mg::filegroup::companions(op.path, !move)) adoptFile(c);
 }
 
 namespace {
-// Das erste Paar ist die Datei selbst: scheitert es, bleibt die Quelle liegen. Begleitdateien ohne Gewaehr.
-bool moveAcross(const QList<std::pair<QString, QString>>& paare, const std::atomic<bool>& cancel) {
+// Erst alle Kopien, dann der Papierkorb: bis dahin fehlt dort nichts.
+bool moveAcross(const Paare& paare, const std::atomic<bool>& cancel) {
     for (qsizetype i = 0; i < paare.size(); ++i) {
-        const auto& [von, nach] = paare.at(i);
-        if (i > 0 && (von.isEmpty() || !QFile::exists(von) || QFileInfo::exists(nach))) continue;
-        if (!QFile::copy(von, nach)) {
-            if (i == 0) return false;
-            continue;
-        }
-        // Abbruch beim Beenden: lieber die Datei weiter im Papierkorb als halb zurueck.
-        const bool abbruch = i == 0 && cancel.load(std::memory_order_relaxed);
-        if (abbruch || !QFile::remove(von)) {
-            QFile::remove(nach);
-            if (i == 0) return false;
-        }
+        const bool ok = QFile::copy(paare.at(i).first, paare.at(i).second);
+        if (ok && !cancel.load(std::memory_order_relaxed)) continue;
+        // Scheiterte die Kopie selbst, gehört eine Datei am Ziel jemand anderem.
+        for (qsizetype k = ok ? i : i - 1; k >= 0; --k) QFile::remove(paare.at(k).second);
+        return false;
     }
+    for (const auto& p : paare) QFile::remove(p.first);
     return true;
 }
 }  // namespace
 
-void MediaModel::startUndoCopy(const FileOp& op, const QString& from) {
-    const QList<std::pair<QString, QString>> paare{ { from, op.path },
-                                                    { op.sidecarTrashPath, op.sidecarPath },
-                                                    { op.bakTrashPath, op.bakPath } };
+void MediaModel::startUndoCopy(const QVector<FileOp>& batch, const QList<std::pair<QString, QString>>& paare) {
     ensureTransferPool();
+    const FileOp& op = batch.first();
     std::shared_ptr<mg::filegroup::Transfer> gruppe;
     if (op.kind == FileOp::Kind::Move)
-        gruppe = std::make_shared<mg::filegroup::Transfer>(from, op.path, false);
+        gruppe = std::make_shared<mg::filegroup::Transfer>(op.movedTo, op.path, false);
     PendingTransfer lauf{ op, true, m_folder, true, gruppe };
-    lauf.stackPos = m_undoOps.size();
+    lauf.stackPos = stepStart(m_undoOps);
+    lauf.batch    = batch;
+    // Jeder Name der Gruppe ist bis zum Ende vergeben.
+    for (const FileOp& o : batch) {
+        PendingTransfer platz;
+        platz.op = o;
+        m_transferTargets.insert(o.path, platz);
+    }
     m_transferTargets.insert(op.path, lauf);
     m_transferPool->start(QRunnable::create(
         [owner = QPointer<MediaModel>(this), cancel = m_transferCancel, paare, gruppe, target = op.path]() {
@@ -2486,14 +2647,17 @@ void MediaModel::finishUndo(const PendingTransfer& lauf, bool ok) {
         --m_suppressWatch;
     }
     if (ok) {
-        bookUndo(op);
-        // Der Nachleser kann die Datei schon gebracht haben, ein laufendes Fuellen liest sie selbst.
-        if (rowForPath(op.path) < 0 && !m_fillTimer.isActive() && !hasMoreToFill())
-            appendRowFor(op.path);
+        for (const FileOp& o : lauf.batch) {
+            bookUndo(o);
+            // Der Nachleser kann die Datei schon gebracht haben, ein laufendes Fuellen liest sie selbst.
+            if (rowForPath(o.path) < 0 && !m_fillTimer.isActive() && !hasMoreToFill())
+                appendRowFor(o.path);
+        }
         // Der Stapel gehoert zum Ordner, der beim Start offen war.
-        if (m_folder == lauf.destFolder) m_redoOps.push_back(op);
-    } else if (lauf.gruppe && m_folder == lauf.destFolder && QFileInfo::exists(op.movedTo)) {
-        m_undoOps.insert(qMin(lauf.stackPos, m_undoOps.size()), op);
+        if (m_folder == lauf.destFolder) m_redoOps += lauf.batch;
+    } else if (m_folder == lauf.destFolder && QFileInfo::exists(lauf.gruppe ? op.movedTo : op.trashPath)) {
+        qsizetype at = qMin(lauf.stackPos, m_undoOps.size());
+        for (const FileOp& o : lauf.batch) m_undoOps.insert(at++, o);
     }
     emit undoFinished(op.path, ok);
     emit fileHistoryChanged();
@@ -2519,6 +2683,7 @@ int MediaModel::companionKinds(const QString& filePath) const {
 }
 
 bool MediaModel::removeCompanion(const QString& filePath, int kind) {
+    clearRefusals();
     const QString p  = mg::toLocalPath(filePath);
     if (!isFileRow(rowForPath(p)))
         return false;
@@ -2529,160 +2694,57 @@ bool MediaModel::removeCompanion(const QString& filePath, int kind) {
     FileOp op;
     op.kind = FileOp::Kind::Companion;
     op.path = cp;                       // die BEGLEITdatei ist hier der Vorgang
-
-    // Watcher unterdruecken: die Begleitdatei taucht in der Galerie gar nicht auf.
-    ++m_suppressWatch;
-    QString inTrash;
-    bool ok = QFile::moveToTrash(cp, &inTrash);
-    if (ok) op.trashPath = inTrash;
-    else    ok = QFile::remove(cp);
-    if (m_suppressWatch > 0) --m_suppressWatch;
-    if (!ok)
+    const auto stop = [&](const char* key, const QStringList& names) {
+        refuse(key, names);
+        emit fileActionRefused();
         return false;
-
+    };
+    if (const QStringList held = stillHeld({ cp }); !held.isEmpty()) return stop("FileNotesHeld", held);
+    if (!trashOnDisk(op, true)) return stop("FileDeleteFailed", { QFileInfo(cp).fileName() });
+    bookTrash(op);
     // Nur was im Papierkorb liegt, ist zurueckholbar.
-    if (!op.trashPath.isEmpty())
-        pushUndo(op);
-    else if (!m_undoOps.isEmpty() || !m_redoOps.isEmpty())
-        clearFileHistory();
-
-    // Ist die Begleitdatei sichtbar, verschwindet ihre Kachel.
-    if (rowForPath(cp) >= 0)
-        dropRowFor(cp);
+    if (!op.trashPath.isEmpty()) pushUndo(op);
+    else                         clearFileHistory();
     return true;
 }
 
-// Anders als bei einer Datei gibt es keine Metadaten - die liegen im Sidecar
-// IM Ordner und sind mitgewandert.
-bool MediaModel::restoreFolder(const FileOp& op, bool reloadNow) {
-    if (op.trashPath.isEmpty() || !QFileInfo::exists(op.trashPath)) return false;
-    if (QFileInfo::exists(op.path)) return false;      // Platz wieder belegt
-
-    ++m_suppressWatch;
-    const bool ok = QDir().rename(op.trashPath, op.path);
-    --m_suppressWatch;
-    // reloadNow == false kommt aus dem Gruppen-Rueckweg: erst alle Dateien, dann
-    // einmal neu einlesen.
-    if (ok && reloadNow) reload();
-    if (ok) emit folderRestored(op.path);
-    return ok;
-}
-
 bool MediaModel::undoFileOp() {
-    m_heldByEditor.clear();
+    clearRefusals();
     while (!m_undoOps.isEmpty()) {
-        // Alle Eintraege einer Gruppe liegen im Stapel nebeneinander und gehen zusammen.
-        const int grp = m_undoOps.last().group;
-        QVector<FileOp> batch;
-        if (grp == 0) {
-            batch.append(m_undoOps.takeLast());
-        } else {
-            while (!m_undoOps.isEmpty() && m_undoOps.last().group == grp)
-                batch.append(m_undoOps.takeLast());
-        }
-
-        // Innerhalb einer Gruppe zuerst die Dateien: ein Ordner-Rueckweg liest neu ein,
-        // und appendRowFor waehrend eines Neuaufbaus legte die Zeile doppelt an.
-        int  back      = 0;
-        bool hadFolder = false;
-        for (int pass = 0; pass < 2; ++pass) {
-            for (const FileOp& op : std::as_const(batch)) {
-                const bool isFolder = (op.kind == FileOp::Kind::Folder);
-                if (isFolder != (pass == 1)) continue;
-                const int r = (op.kind == FileOp::Kind::Move) ? undoMove(op)
-                            : isFolder ? (restoreFolder(op, /*reloadNow=*/false) ? 0 : 2)
-                            : restoreFile(op);   // Companion nutzt denselben Rückweg
-                // Verschiebungen stehen immer allein im Stapel, die Gruppe ist hier also genau dieser Schritt.
-                if (r == 4) { m_undoOps.append(op); return false; }
-                // Nicht zurueckholbar: Eintrag verwerfen und weitermachen statt haengen bleiben.
-                if (r == 2) continue;
-                // Eine laufende Kopie kommt erst mit ihrem Ende auf den Redo-Stapel.
-                if (r == 3) { ++back; continue; }
-                // Eine Datei kommt gezielt als Zeile zurueck, ein Ordner braucht Neu-Einlesen.
-                if (isFolder) hadFolder = true;
-                else          appendRowFor(op.path);
-                m_redoOps.push_back(op);
-                ++back;
-            }
-        }
-        if (hadFolder) reload();
+        const qsizetype first = stepStart(m_undoOps);
+        const QVector<FileOp> batch = m_undoOps.mid(first);
+        // Verschiebungen stehen immer allein im Stapel.
+        const int r = batch.first().kind == FileOp::Kind::Move ? undoMove(batch.first()) : restoreTrashed(batch);
+        if (r == 4) return false;
+        m_undoOps.resize(first);
+        // Eine laufende Kopie kommt erst mit ihrem Ende auf den Redo-Stapel.
+        if (r == 0) m_redoOps += batch;
         emit fileHistoryChanged();
-        if (back > 0) return true;
+        // Verloren: genannt ist der Schritt, der nächste ältere bleibt erreichbar.
+        if (r != 2) return true;
     }
     return false;
 }
 
 bool MediaModel::redoFileOp() {
-    m_heldByEditor.clear();
+    clearRefusals();
     while (!m_redoOps.isEmpty()) {
-        // Eine Gruppe geht auch vorwaerts als ein Schritt - sonst braeuchte es N-mal Strg+Y.
-        const int grp = m_redoOps.last().group;
-        if (grp != 0) {
-            // Die ganze Gruppe zuerst abheben: trashFolderAt leert beim Ablegen den
-            // Redo-Zweig, mitten in der Schleife waeren die Eintraege weg gewesen.
-            QVector<FileOp> batch;
-            while (!m_redoOps.isEmpty() && m_redoOps.last().group == grp)
-                batch.append(m_redoOps.takeLast());
-
-            int  again      = 0;
-            bool hadFolder  = false;
-            for (FileOp gop : batch) {
-                if (rowForPath(gop.path) < 0) continue;
-                if (gop.kind == FileOp::Kind::Folder) {
-                    if (!trashFolderAt(gop.path, /*reloadNow=*/false)) continue;
-                    hadFolder = true;
-                    if (!m_undoOps.isEmpty()) m_undoOps.last().group = grp;
-                    ++again;
-                    continue;
-                }
-                if (!trashFile(gop.path, &gop)) continue;
-                dropRowFor(gop.path);
-                if (gop.trashPath.isEmpty()) continue;
-                gop.group = grp;
-                m_undoOps.push_back(gop);
-                if (m_undoOps.size() > kMaxFileOps) m_undoOps.removeFirst();
-                ++again;
-            }
-            if (hadFolder) reload();          // EINMAL, nicht je Ordner
-            emit fileHistoryChanged();
-            if (again > 0) return true;
-            continue;
-        }
-
-        FileOp op = m_redoOps.takeLast();
-        if (rowForPath(op.path) < 0) { emit fileHistoryChanged(); continue; }
-
-        bool ok = false;
-        if (op.kind == FileOp::Kind::Folder) {
-            if (deleteFolder(op.path)) {
-                // deleteFolder verbucht den Vorgang selbst und leert dabei den Redo-Zweig.
-                emit fileHistoryChanged();
-                return true;
-            }
-            emit fileHistoryChanged();
-            continue;
-        }
+        const qsizetype first = stepStart(m_redoOps);
+        QVector<FileOp> batch = m_redoOps.mid(first);
+        const FileOp op = batch.first();
+        m_redoOps.resize(first);
+        int r = 0;
         if (op.kind == FileOp::Kind::Move) {
-            // Ueber denselben Weg wie beim ersten Mal, damit die Metadaten mitwandern.
-            const QString destFolder = QFileInfo(op.movedTo).absolutePath();
-            const int r = startTransfer(op.path, destFolder, /*move=*/true, /*collision=*/2, /*redo=*/true);
-            if (r == 4) { m_redoOps.push_back(op); return false; }
-            ok = (r == 0 || r == 3);                              // 3: die Kopie läuft und verbucht sich selbst
-            if (ok) { emit fileHistoryChanged(); return true; }   // legt selbst ab
+            // Ueber denselben Weg wie beim ersten Mal, damit die Metadaten mitwandern; er legt auch selbst ab.
+            r = startTransfer(op.path, QFileInfo(op.movedTo).absolutePath(), /*move=*/true, /*collision=*/2, /*redo=*/true);
+            if (r == 1 || r == 2) { refuse("FileRedoLost", { QFileInfo(op.path).fileName() }); r = 2; }
         } else {
-            ok = trashFile(op.path, &op);
-            if (ok) {
-                dropRowFor(op.path);
-                if (!op.trashPath.isEmpty()) {
-                    m_undoOps.push_back(op);
-                    if (m_undoOps.size() > kMaxFileOps)
-                        m_undoOps.removeFirst();
-                }
-                emit fileHistoryChanged();
-                return true;
-            }
+            r = trashAgain(batch);
+            if (r == 0) for (const FileOp& o : std::as_const(batch)) pushUndo(o, true);
         }
+        if (r == 4) { m_redoOps += batch; return false; }
         emit fileHistoryChanged();
+        if (r != 2) return true;
     }
     return false;
 }
@@ -2699,23 +2761,11 @@ QString MediaModel::redoFileOpName() const {
 
 // 1 bei Einzelvorgang, sonst die Gruppenlaenge - daran haengt das und N weitere.
 int MediaModel::undoFileOpCount() const {
-    if (m_undoOps.isEmpty()) return 0;
-    const int grp = m_undoOps.last().group;
-    if (grp == 0) return 1;
-    int n = 0;
-    for (int i = m_undoOps.size() - 1; i >= 0 && m_undoOps.at(i).group == grp; --i)
-        ++n;
-    return n;
+    return m_undoOps.isEmpty() ? 0 : int(m_undoOps.size() - stepStart(m_undoOps));
 }
 
 int MediaModel::redoFileOpCount() const {
-    if (m_redoOps.isEmpty()) return 0;
-    const int grp = m_redoOps.last().group;
-    if (grp == 0) return 1;
-    int n = 0;
-    for (int i = m_redoOps.size() - 1; i >= 0 && m_redoOps.at(i).group == grp; --i)
-        ++n;
-    return n;
+    return m_redoOps.isEmpty() ? 0 : int(m_redoOps.size() - stepStart(m_redoOps));
 }
 
 // Fuer den offenen Ordner ueber den TagManager - nur so erfahren Seitenleiste

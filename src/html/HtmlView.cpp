@@ -362,6 +362,14 @@ void HtmlView::setSource(const QString& pathOrUrl) {
     starte(true);
 }
 
+bool HtmlView::startRename() { return m_dok && !m_busy; }
+
+void HtmlView::endRename(const QString& path) {
+    if (path.isEmpty() || path == m_source) return;
+    m_source = path;
+    emit sourceChanged();
+}
+
 QString HtmlView::pdfTarget() const { return TextPdf::targetPathFor(m_source); }
 
 void HtmlView::countPdfPages(bool print, bool landscape) {

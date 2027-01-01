@@ -34,6 +34,8 @@ class MediaModel : public QAbstractListModel {
     Q_PROPERTY(QString folder   READ folder      NOTIFY folderChanged)
     // Datei, die der letzte Vorgang nicht bewegt hat, weil ein Editor sie noch schreibt; sonst leer.
     Q_PROPERTY(QString heldByEditor READ heldByEditor)
+    // Was der letzte Datei-Vorgang nicht getan hat: abwechselnd Textschlüssel und Dateinamen.
+    Q_PROPERTY(QStringList refusals READ refusals)
     Q_PROPERTY(int  selectionCount READ selectionCount NOTIFY selectionChanged)
     // Zaehlt jede Auswahlaenderung hoch. selectionCount genuegt als Bindung nicht:
     // ein wandernder Auswahlrahmen kann gleich viele, aber andere Kacheln treffen.
@@ -191,7 +193,8 @@ public:
     // Sonst ginge die Miniatur verloren, wenn eine Datei beim Neuaufbau von Kachel A zu Kachel B wandert.
     Q_INVOKABLE void ensureThumbnail(const QString& filePath);
     Q_INVOKABLE void cancelThumbnail(const QString& filePath);   // weggescrollte Kachel
-    Q_INVOKABLE void renameItem(const QString& filePath, const QString& newBaseName);
+    // Der neue Pfad, leer = nicht umbenannt (`refusals`). Fertig gespeicherte Kacheln gehen vorher zu.
+    Q_INVOKABLE QString renameItem(const QString& filePath, const QString& newBaseName);
     // In den Papierkorb; raeumt Editor-Sidecar und persistierte Metadaten mit ab.
     Q_INVOKABLE bool deleteItem(const QString& filePath);
 
@@ -275,6 +278,7 @@ public:
     void adoptFile(const QString& filePath);
 
     QString heldByEditor() const { return m_heldByEditor; }
+    QStringList refusals() const { return m_refusals; }
     // true auch, wenn eine Rücknahme über eine Dateisystemgrenze noch kopiert; deren Ende meldet `undoFinished`.
     // false mit unverändertem Stapel: der oberste Schritt geht gerade nicht, ältere werden dann nicht angefasst.
     Q_INVOKABLE bool    undoFileOp();
@@ -304,6 +308,8 @@ signals:
     // Auch für ein Wiederholen, das erst nach der Kopie scheitert.
     void undoFinished(const QString& filePath, bool ok);
     void expansionChanged();        // ein Unterordner wurde auf-/zugeklappt
+    // Umbenennen oder Löschen ging nicht, `refusals` sagt warum. Sammel-Löschen, Rückweg und Wiederholen melden es nicht.
+    void fileActionRefused();
     // Datum liess sich nicht an die Datei schreiben, steht nur im Sidecar.
     void fileDateNotWritten(const QString& fileName);
 
@@ -324,10 +330,7 @@ private:
         QString     path;                 // ursprünglicher Pfad im Ordner
         QString     movedTo;              // nur Kind::Move: neuer Pfad
         QString     trashPath;            // Ablage im Papierkorb
-        QString     sidecarPath;          // "<pfad>.mgedit" (falls vorhanden)
-        QString     sidecarTrashPath;
-        QString     bakPath;
-        QString     bakTrashPath;
+        QList<std::pair<QString, QString>> extras;   // Begleitdatei -> Ablage im Papierkorb
         QStringList tags;
         QStringList categoryIds;          // DIREKTE Mitgliedschaften (IDs, eigener Ordner)
         QStringList categoryNames;        // dieselben als NAMEN (für einen fremden Ordner)
@@ -338,9 +341,17 @@ private:
     };
     static constexpr int kMaxFileOps = 50;
 
-    bool trashFile(const QString& filePath, FileOp* op);  // Datei + Metadaten weg
-    int  restoreFile(const FileOp& op);                   // Papierkorb -> Ordner; 0 fertig, 2 gescheitert, 3 läuft
-    bool restoreFolder(const FileOp& op, bool reloadNow = true);  // Papierkorb -> Ordner (Verzeichnis)
+    bool trashOnDisk(FileOp& op, bool orForever);
+    void bookTrash(FileOp& op);
+    static QList<std::pair<QString, QString>> wayBack(const FileOp& op);
+    int  restoreTrashed(const QVector<FileOp>& batch);
+    int  trashAgain(QVector<FileOp>& batch);
+    bool deletePath(const QString& path, int group);      // Datei oder Ordner; ein Ordner braucht danach reload()
+    void clearRefusals();
+    void refuse(const char* key, const QStringList& names);
+    QStringList stillHeld(const QStringList& paths);      // Namen; leer = alle Kacheln dazu sind zu
+    void renameRow(const QString& oldPath, const QString& newPath);
+    void followRename(QString from, QString to);
     void collectMeta(const QString& fileName, FileOp* op) const;
     void dropMeta(const QString& fileName, const FileOp* undone);
     void restoreMeta(const QString& fileName, FileOp& op);
@@ -350,17 +361,18 @@ private:
     // Praefix-Ersetzung mitsamt Enkeln.
     void remapExpanded(const QString& oldPath, const QString& newPath);
     bool isVisibleFolder(const QString& folderPath) const;
-    bool pushUndo(const FileOp& op);                      // Stapel + Signal
-    // Wie restoreFile; 2 = der Rückweg ist verloren, 4 = er geht jetzt nicht und bleibt auf dem Stapel.
+    static qsizetype stepStart(const QVector<FileOp>& stack);     // erster Eintrag des obersten Schritts
+    void pushUndo(const FileOp& op, bool redo = false);   // Stapel + Signal
+    // Wie `restoreTrashed`.
     int  undoMove(const FileOp& op);
     bool releaseEditors(const QString& filePath);         // false: noch etwas zu schreiben, `heldByEditor` steht
     int  startTransfer(const QString& filePath, const QString& destFolder, bool move, int collision, bool redo);
-    // Rücknahme über eine Dateisystemgrenze: kopiert im Arbeitsfaden von `from` nach op.path.
-    void startUndoCopy(const FileOp& op, const QString& from);
+    // Rücknahme über eine Dateisystemgrenze: kopiert im Arbeitsfaden, `paare` nur für den Papierkorb.
+    void startUndoCopy(const QVector<FileOp>& batch, const QList<std::pair<QString, QString>>& paare);
     void bookUndo(FileOp op);                             // Metadaten und Zaehler nach dem Rueckweg
     struct PendingTransfer;
     void finishUndo(const PendingTransfer& lauf, bool ok);
-    void bookTransfer(FileOp op, bool move, const QString& destFolder);
+    void bookTransfer(FileOp op, bool move, const QString& destFolder, bool redo);
     void finishTransfer(const QString& target, bool ok);
     void ensureTransferPool();
     void appendRowFor(const QString& filePath);           // Zeile ans Ende (Proxy sortiert)
@@ -370,8 +382,6 @@ private:
     // Immer hierueber, nie emit selectionChanged() von Hand: die Kacheln haengen an
     // der Fortschreibungszahl.
     void noteSelectionChanged();
-    // reloadNow == false: deleteSelected liest nach mehreren Ordnern einmal neu ein.
-    bool trashFolderAt(const QString& folderPath, bool reloadNow);
     void clearFileHistory();
 
     void rebuild(const QString& folderPath);   // startet inkrementelle Befüllung
@@ -545,11 +555,13 @@ private:
         bool replace = false, redo = false;
         qsizetype stackPos = 0;                 // `undo`: Platz des Eintrags, falls er zurückmuss
         QString openFolder = {};                // `redo`: wie `destFolder` bei `undo`
+        QVector<FileOp> batch = {};             // `undo`: der ganze Schritt
     };
     QHash<QString, PendingTransfer> m_transferTargets;
     QList<std::function<void(int, int)>> m_importDone;
 
     QString             m_heldByEditor;
+    QStringList         m_refusals;
     QVector<FileOp>     m_undoOps;        // zuletzt gelöscht = hinten
     QVector<FileOp>     m_redoOps;        // zurückgeholt, kann erneut gelöscht werden
 };

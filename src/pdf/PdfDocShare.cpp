@@ -281,6 +281,19 @@ bool load(QObject* quickDoc, const QString& localPath) {
     return true;
 }
 
+void renamed(QObject* quickDoc, const QString& localPath) {
+    Registry& r = registry();
+    std::lock_guard lock(r.m);
+    for (auto it = r.byPath.begin(); it != r.byPath.end(); ++it) {
+        if ((*it)->quick != quickDoc) continue;
+        std::shared_ptr<Entry> e = *it;
+        r.byPath.erase(it);
+        e->path = localPath;
+        r.byPath.insert(localPath, std::move(e));
+        return;
+    }
+}
+
 Lease borrow(const QString& localPath) {
     Lease l;
     if (localPath.isEmpty()) return l;

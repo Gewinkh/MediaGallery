@@ -52,6 +52,8 @@ public:
 
     QString source() const { return m_source; }
     void setSource(const QString& s);
+    // Dieselbe Datei unter neuem Namen: das Bild bleibt, erst das nächste Lesen nimmt den neuen Pfad.
+    Q_INVOKABLE void renamed(const QString& path);
     qreal decodeSize() const { return m_decodeSize; }
     void setDecodeSize(qreal d);
     Status status() const { return m_status; }

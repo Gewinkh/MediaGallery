@@ -46,13 +46,43 @@ link-time optimisation); pass `-DCMAKE_BUILD_TYPE=Debug` for a debug build.
 `cmake --preset ninja` uses the bundled `CMakePresets.json` and builds into its
 own directory.
 
-### Clone
+> [!NOTE]
+> **Optional: OCR and spell checking - where to look for the language files**
+>
+> The install commands are under *Prerequisites* of each system. If you add Tesseract or Hunspell
+> after building, configure and build again; language files only need a restart of the app.
+>
+> | | OCR (Tesseract) | Spell checking (Hunspell) |
+> |---|---|---|
+> | **Files** | `<language>.traineddata` | `<language>.aff` and `<language>.dic` |
+> | **Arch Linux** | packages `tesseract-data-<language>` | packages `hunspell-<language>` |
+> | **Debian / Ubuntu** | packages `tesseract-ocr-<language>` | packages `hunspell-<language>` |
+> | **macOS** | English is included; all others: Homebrew `tesseract-lang` | not in Homebrew: search for "LibreOffice dictionaries" |
+> | **Folder on Linux** | `/usr/share/tessdata` or `/usr/share/tesseract-ocr/5/tessdata` | `/usr/share/hunspell` |
+> | **Folder on macOS** | `/usr/local/share/tessdata` | `/Library/Spelling` |
+>
+> On Apple Silicon, Homebrew stores the OCR files elsewhere. Link them once:
+> `sudo mkdir -p /usr/local/share && sudo ln -s "$(brew --prefix)/share/tessdata" /usr/local/share/tessdata`
+
+### Windows (vcpkg)
+
+#### Prerequisites
+
+Visual Studio 2022 with the *Desktop development with C++* workload, Git, CMake and
+[vcpkg](https://github.com/microsoft/vcpkg). Then install the libraries:
+
+```bash
+vcpkg install qtbase qtdeclarative "qtmultimedia[qml]" qtsvg "qtwebengine[core,pdf]" zlib --triplet x64-windows
+```
+
+`qtwebengine[core,pdf]` builds only the Qt PDF module, not the browser engine. vcpkg
+compiles Qt from source, so the first run takes a long time.
+
+#### Clone
 ```bash
 git clone https://github.com/Gewinkh/MediaGallery.git
 cd MediaGallery
 ```
-
-### Windows (vcpkg)
 
 #### Build
 ```bash
@@ -70,6 +100,34 @@ cmake --build build --config Release --parallel 2
 
 ### Linux
 
+#### Prerequisites
+
+Arch Linux:
+
+```bash
+sudo pacman -S --needed git cmake gcc make pkgconf qt6-base qt6-declarative qt6-multimedia qt6-svg qt6-webengine zlib
+# optional: OCR and spell checking (English)
+sudo pacman -S --needed tesseract tesseract-data-eng leptonica hunspell hunspell-en_us
+```
+
+Debian 13 or newer, Ubuntu 26.04 or newer (older releases ship a Qt below 6.8):
+
+```bash
+sudo apt install git cmake g++ make pkgconf qt6-base-dev qt6-declarative-dev qt6-multimedia-dev qt6-pdf-dev qt6-svg-dev zlib1g-dev \
+  qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qtquick-dialogs \
+  qml6-module-qtquick-shapes qml6-module-qtquick-window qml6-module-qtquick-pdf qml6-module-qtmultimedia
+# optional: OCR and spell checking (English)
+sudo apt install tesseract-ocr libtesseract-dev libleptonica-dev libhunspell-dev hunspell-en-us
+```
+
+On Arch the Qt PDF module is part of `qt6-webengine`.
+
+#### Clone
+```bash
+git clone https://github.com/Gewinkh/MediaGallery.git
+cd MediaGallery
+```
+
 #### Build
 
 ```bash
@@ -77,16 +135,16 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 2
 ```
 
-#### Start
-
-```bash
-./build/MediaGallery
-```
-
 #### Install
 
 ```bash
 sudo cmake --install build
+```
+
+#### Start
+
+```bash
+./build/MediaGallery
 ```
 
 Installs the program, a desktop entry and the app icon under `/usr/local` (set
@@ -115,8 +173,19 @@ installed files again: `sudo xargs rm < build/install_manifest.txt`.
 
 #### Prerequisites
 
+The Xcode Command Line Tools (compiler and Git) and Homebrew, then:
+
 ```bash
-brew install cmake ninja qt
+xcode-select --install   # only if not installed yet
+brew install cmake ninja pkgconf qt
+# optional: OCR and spell checking
+brew install tesseract hunspell
+```
+
+#### Clone
+```bash
+git clone https://github.com/Gewinkh/MediaGallery.git
+cd MediaGallery
 ```
 
 #### Build
@@ -126,16 +195,16 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 2
 ```
 
-#### Start
-
-```bash
-open build/MediaGallery.app
-```
-
 #### Install
 
 ```bash
 cmake --install build
+```
+
+#### Start
+
+```bash
+open build/MediaGallery.app
 ```
 
 Copies `MediaGallery.app` to `/Applications` (set `-DCMAKE_INSTALL_PREFIX` when configuring to
@@ -150,7 +219,9 @@ with ▸ Change All* if you want it there.
 
 ### Latest
 
-- **Improvement**: **Scrolling Word files**: One mouse wheel notch now moves a DOCX file by about 23 % of the view, twice as far as rendered Markdown and the text editor. With OpenGL or Vulkan, scrolling reaches the full screen refresh rate (144 instead of 95 FPS on a laptop); software mode is about a third faster.
+- **Fix**: **Ctrl+R in tables**: The shortcut now switches CSV, TSV, DATEV and `.txt` files opened as tables between table view and raw text, just as it already does for HTML and Markdown.
+- **Fix**: **Renaming and deleting open files**: Open files no longer lose edits or reappear under their old names. Saved files close automatically; files with unsaved changes or an ongoing save or export are left untouched, with the status line identifying them. This also applies to folders, multiple files, notes, `Ctrl+Z` and `Ctrl+Y`. Renaming through the title bar keeps the file open.
+- **Improvement**: **Renaming in the title bar**: On Linux and macOS, renaming an open file no longer causes a reload or flicker. The page, zoom, scroll position, search, undo history and video playback are preserved. `Enter` confirms the name and restores the previous view; `Esc` cancels. The name field and tag row are no longer cut off.
 
 ---
 

@@ -261,6 +261,20 @@ void TableController::setSource(const QString& pathOrUrl) {
     neuLesen();
 }
 
+bool TableController::startRename() {
+    const bool ok = !m_busy && m_datei;
+    m_document.setStays(ok);
+    return ok;
+}
+
+void TableController::endRename(const QString& path) {
+    m_document.setStays(false);
+    if (path.isEmpty() || path == m_source) return;
+    m_source = path;
+    m_document.setPath(path);
+    emit sourceChanged();
+}
+
 void TableController::neuLesen() {
     if (m_abbruch) m_abbruch->store(true);
     ++m_ladeGen;

@@ -105,6 +105,10 @@ public:
     Q_INVOKABLE void rejectAllChanges();
 
     Q_INVOKABLE void setDocument(const QString& pathOrUrl);
+    // Umbenennen aus dem Namensfeld: `startRename` hält den Stand fest (false: gerade wird gelesen, dann neu öffnen),
+    // `endRename` zeigt auf den neuen Pfad; leer = es blieb beim alten.
+    Q_INVOKABLE bool startRename();
+    Q_INVOKABLE void endRename(const QString& path);
     Q_INVOKABLE void releaseDocument();
     //  Fallback, falls QImageReader das Format nicht messen konnte: QML liefert
     //  die natürliche Größe aus der geladenen Image (sourceSize) nach.

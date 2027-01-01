@@ -93,6 +93,10 @@ public:
 
     QString source() const { return m_source; }
     void    setSource(const QString& pathOrUrl);
+    // Umbenennen aus dem Namensfeld: `startRename` hält den Stand fest (false: gerade wird gelesen, dann neu öffnen),
+    // `endRename` zeigt auf den neuen Pfad; leer = es blieb beim alten.
+    Q_INVOKABLE bool startRename();
+    Q_INVOKABLE void endRename(const QString& path);
     //  Liest dieselbe Datei neu - nach einer Aenderung im Rohtext.
     Q_INVOKABLE void reload();
 

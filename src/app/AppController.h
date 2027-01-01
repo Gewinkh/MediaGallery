@@ -330,6 +330,8 @@ public:
     Q_INVOKABLE QString text(int key) const;
     Q_INVOKABLE QString text(int key, const QString& arg1) const;
     Q_INVOKABLE QString uiText(const QString& lang, const QString& key) const;
+    // `MediaModel::refusals` als Meldung, ein Grund je Zeile.
+    Q_INVOKABLE QString refusalText(const QStringList& refusals) const;
     Q_INVOKABLE QString fileUrl(const QString& path) const;
     Q_INVOKABLE QString localPath(const QString& urlOrPath) const;
 

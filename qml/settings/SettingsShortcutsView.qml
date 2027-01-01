@@ -43,8 +43,8 @@ Item {
             { de: "Zurück zur Galerie",            en: "Back to gallery",             keys: ["Esc", "Alt+<-"] },
             { de: "Optionen-Modus umschalten",     en: "Toggle options mode",         keys: ["Alt+S"] },
             { de: "Datum bearbeiten",              en: "Edit date",                   keys: ["D"] },
-            { de: "Vorschau / Quelltext (HTML, Markdown)",
-              en: "Preview / source (HTML, Markdown)",                                keys: ["Ctrl+R"] },
+            { de: "Vorschau / Quelltext (HTML, Markdown, Tabellen)",
+              en: "Preview / source (HTML, Markdown, tables)",                        keys: ["Ctrl+R"] },
             { de: "Mermaid-Diagramm zoomen (Zeiger darüber)",
               en: "Zoom a Mermaid diagram (pointer over it)",                         keys: ["Ctrl+Rad"] },
             { de: "Mermaid-Diagramm verschieben",  en: "Pan a Mermaid diagram",       keys: ["Ziehen", "Shift+Rad"] }

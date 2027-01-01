@@ -42,6 +42,8 @@ public:
     // geladen wird. Idempotent: laeuft bereits ein Laden/ist es aktiv -> No-Op.
     // Ein anderer Pfad verwirft das vorherige Dokument.
     Q_INVOKABLE void prepare(const QString& pathOrUrl);
+    // Dieselbe Datei unter neuem Namen: Dokument, Auswahl und Treffer bleiben.
+    Q_INVOKABLE void renamed(const QString& path);
 
     Q_INVOKABLE void releaseDocument();
 

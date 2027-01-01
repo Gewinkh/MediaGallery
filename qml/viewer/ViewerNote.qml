@@ -12,6 +12,8 @@ Item {
     property real   bottomInset: 0
     property string kind: "unsupported"
     function release() {}
+    function startRename() { return true }
+    function endRename(path) { if (path.length > 0) note.source = path }
 
     Text {
         anchors.centerIn: parent

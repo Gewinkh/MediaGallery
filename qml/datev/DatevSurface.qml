@@ -44,6 +44,10 @@ Item {
         groupDigits: App.tableGroupDigits
     }
 
+    //  Umbenennen aus dem Namensfeld; der Controller ist schon umgezogen, wenn `source` folgt.
+    function startRename() { return ctl.startRename() }
+    function endRename(path) { ctl.endRename(path); if (path.length > 0) root.source = path }
+
     Rectangle { anchors.fill: parent; color: Editor.background }
 
     //  ── Kopf ────────────────────────────────────────────────────────────────

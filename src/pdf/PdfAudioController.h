@@ -46,6 +46,8 @@ public:
     // Async-Metadaten-Scan des PDFs. Idempotent fuer denselben Pfad (laufender oder
     // bereits abgeschlossener Scan wird nicht wiederholt). Lazy: kein Inflate.
     Q_INVOKABLE void prepare(const QString& filePathOrUrl);
+    // Dieselbe Datei unter neuem Namen: Tonliste und Wiedergabe bleiben.
+    Q_INVOKABLE void renamed(const QString& path);
 
     Q_INVOKABLE QVariantList clips() const;
 

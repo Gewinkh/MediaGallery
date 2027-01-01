@@ -23,6 +23,10 @@ Item {
     //  Ueber root, nicht view.source: die Zuweisung loeste die Bindung, die naechste Datei kam nie an.
     function release() { root.source = "" }
 
+    //  Umbenennen aus dem Namensfeld; die Ansicht ist schon umgezogen, wenn `source` folgt.
+    function startRename() { return view.startRename() }
+    function endRename(path) { view.endRename(path); if (path.length > 0) root.source = path }
+
     //  PDF-Vertrag des Viewers (s. TextSurface); „Original" legt fuer den Bildschirm, der Druckstil mit @media print.
     readonly property string pdfKind: "html"
     readonly property bool pdfBusy: view.exporting

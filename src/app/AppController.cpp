@@ -1781,6 +1781,14 @@ QString AppController::uiText(const QString& lang, const QString& key) const {
     return Strings::byName(key, l);
 }
 
+QString AppController::refusalText(const QStringList& refusals) const {
+    QStringList lines;
+    // Nicht `arg`: nicht jeder Text nennt eine Datei.
+    for (qsizetype i = 0; i + 1 < refusals.size(); i += 2)
+        lines << uiText(language(), refusals.at(i)).replace(QLatin1String("%1"), refusals.at(i + 1));
+    return lines.join(QLatin1Char('\n'));
+}
+
 QString AppController::localPath(const QString& urlOrPath) const {
     return mg::toLocalPath(urlOrPath);
 }

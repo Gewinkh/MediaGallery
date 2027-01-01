@@ -310,6 +310,18 @@ void PdfAudioController::prepare(const QString& filePathOrUrl) {
     m_pool.start(new PdfAudioScanTask(this, path, m_gen, m_cancel));
 }
 
+void PdfAudioController::renamed(const QString& path) {
+    if (m_path.isEmpty() || path == m_path) return;
+    if (m_scanInFlight) { prepare(path); return; }
+    m_path = path;
+    // Was gerade ausgepackt wird, liest womöglich noch den alten Namen: von vorn, unter dem neuen.
+    const QSet<int> open = std::exchange(m_clipInFlight, {});
+    if (open.isEmpty()) return;
+    ++m_gen;
+    cancelRunningTasks();
+    for (int id : open) requestClip(id);
+}
+
 QVariantList PdfAudioController::clips() const {
     QVariantList out; out.reserve(m_clips.size());
     for (const PdfAudioClip& c : m_clips) {

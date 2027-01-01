@@ -39,7 +39,10 @@ Item {
     }
 
     //  Das offene Eingabefeld kennt der Controller noch nicht.
-    OpenDocument { path: root.source; pending: tabelle.bearbeitet }
+    OpenDocument { id: offen; path: root.source; pending: tabelle.bearbeitet }
+    //  Umbenennen aus dem Namensfeld; der Controller ist schon umgezogen, wenn `source` folgt.
+    function startRename() { offen.setStays(true); return ctl.startRename() }
+    function endRename(path) { offen.setStays(false); ctl.endRename(path); if (path.length > 0) root.source = path }
     //  Ein offenes Eingabefeld zaehlt mit - sonst ginge der letzte Wert verloren.
     function uebernehme() { tabelle.uebernehme() }
     function release() { tabelle.uebernehme(); ctl.flush() }

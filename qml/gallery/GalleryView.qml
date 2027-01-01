@@ -861,7 +861,8 @@ Rectangle {
             var code = renamePath.length > 0
                        ? mediaModel.renameFolder(renamePath, nameField.text)
                        : mediaModel.createFolder(parentFolder, nameField.text)
-            if (code === 0) { close(); return }
+            //  4: noch im Editor, die Statuszeile nennt die Datei.
+            if (code === 0 || code === 4) { close(); return }
             errorText = code === 1 ? App.uiText(App.language, "FolderNameInvalid")
                       : code === 2 ? App.uiText(App.language, "FolderExists")
                                    : App.uiText(App.language, "FolderCreateFailed")
@@ -1018,10 +1019,7 @@ Rectangle {
         anchors.centerIn: parent
         modal: true
         focus: true
-        onAccepted: {
-            if (!mediaModel.deleteFolder(folderDeleteDialog.targetPath))
-                root.statusRequested(App.uiText(App.language, "DeleteFolderNoTrash"))
-        }
+        onAccepted: mediaModel.deleteFolder(folderDeleteDialog.targetPath)
         padding: 18
         background: Rectangle {
             color: App.themeCard; radius: 10
@@ -1276,9 +1274,12 @@ Rectangle {
             const n = mediaModel.deleteSelected()
             root.selAnchor = -1
             root.forceActiveFocus()
+            const text = App.refusalText(mediaModel.refusals)
             if (n > 0)
-                root.statusRequested(
-                    App.uiText(App.language, "SelDeleted").replace("%1", n))
+                root.statusRequested(App.uiText(App.language, "SelDeleted").replace("%1", n)
+                                     + (text.length > 0 ? "\n" + text : ""))
+            else if (text.length > 0)
+                root.statusRequested(text)
         }
         padding: 18
         background: Rectangle {

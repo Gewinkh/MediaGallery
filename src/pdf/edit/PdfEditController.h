@@ -189,6 +189,10 @@ public:
     // Ungesicherter Stand des vorherigen Dokuments wird automatisch ins Sidecar
     // gesichert - nie stiller Verlust.
     Q_INVOKABLE void setDocument(const QString& pathOrUrl);
+    // Umbenennen aus dem Namensfeld: `startRename` hält den Stand fest (false: gerade wird gelesen, dann neu öffnen),
+    // `endRename` zeigt auf den neuen Pfad; leer = es blieb beim alten.
+    Q_INVOKABLE bool startRename();
+    Q_INVOKABLE void endRename(const QString& path);
     Q_INVOKABLE void releaseDocument();
 
     Q_INVOKABLE int  addTextBox(int page, qreal xPt, qreal yPt,

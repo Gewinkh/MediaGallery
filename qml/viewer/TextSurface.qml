@@ -164,7 +164,24 @@ Item {
             root.dirty = false
     }
 
+    //  Umbenennen aus dem Namensfeld: Text, Cursor, Auswahl und Undo bleiben, nur der Pfad zieht um.
+    property bool _zieht: false
+    function startRename() {
+        if (syntax.loading || root.isStorage) return false
+        offen.setStays(true)
+        return true
+    }
+    function endRename(path) {
+        offen.setStays(false)
+        if (path.length === 0) return
+        root._zieht = true
+        root.source = path
+        root.currentPath = path
+        root._zieht = false
+    }
+
     OpenDocument {
+        id: offen
         path: root._readOnly ? "" : root.currentPath
         pending: root.dirty || editor.inputMethodComposing
     }
@@ -256,6 +273,7 @@ Item {
     }
 
     onSourceChanged: {
+        if (root._zieht) return
         root.save()                       // evtl. vorherige Datei sichern
         root._loading = true
         root.currentPath = source

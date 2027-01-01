@@ -121,6 +121,14 @@ void DatevController::setSource(const QString& pathOrUrl) {
                               }));
 }
 
+bool DatevController::startRename() { return !m_busy && m_datei; }
+
+void DatevController::endRename(const QString& path) {
+    if (path.isEmpty() || path == m_source) return;
+    m_source = path;
+    emit sourceChanged();
+}
+
 void DatevController::reload() {
     const QString pfad = m_source;
     m_source.clear();

@@ -272,14 +272,71 @@ FocusScope {
     OpenDocument {
         id: offen
         path: root._loaded && root.type !== 1 && root.type !== 2 ? root.path : ""
+        exporting: [surface.item, rohtext.item].some((f) => !!f && f.pdfBusy === true)
         onCloseRequested: root._loslassen()
     }
     function _loslassen() {
         root.releaseCurrent()
         for (const flaeche of [surface.item, rohtext.item])
             if (flaeche && flaeche.hasOwnProperty("source")) flaeche.source = ""
+        if (root._benennt) { root.path = ""; return }
         offen.path = ""
         root.backRequested()
+    }
+
+    //  Was in dieser Kachel zuletzt den Fokus hatte, bevor ihn das Namensfeld nahm.
+    property Item _fokusVorher: null
+    readonly property Item _fokus: root.activeFocus ? root.Window.activeFocusItem : null
+    on_FokusChanged: if (root._fokus && root._fokus !== nameEdit) root._fokusVorher = root._fokus
+
+    //  Aus dem eigenen Namensfeld: die Flaechen bleiben stehen und zeigen danach auf den neuen Pfad. false = der Name
+    //  blieb der alte, den Grund nennt die Statuszeile.
+    property bool _benennt: false
+    function _umbenennen(name) {
+        const alt = root.path
+        const flaechen = [surface.item, rohtext.item].filter((f) => !!f)
+        if (!offen.renamesWhileOpen || !flaechen.every((f) => !!f.startRename && f.startRename())) {
+            for (const f of flaechen) if (f.endRename) f.endRename("")
+            return root._umbenennenNeuOeffnen(name)
+        }
+        offen.setStays(true)
+        const neu = mediaModel.renameItem(alt, name)
+        offen.setStays(false)
+        const da = neu.length > 0 && neu !== alt
+        for (const f of flaechen) f.endRename(da ? neu : "")
+        if (!da) return neu.length > 0
+        root.path = neu
+        //  Der Filter kann die Datei unter dem neuen Namen ausblenden; offen bleibt sie trotzdem.
+        root.currentRow = galleryModel.rowForPath(neu)
+        root.displayName = name
+        return true
+    }
+    //  Der Ausweg (Windows, oder die Flaeche liest gerade): die Kachel gibt die Datei her wie beim Schliessen, bleibt aber
+    //  stehen und oeffnet sie unter dem neuen Namen, wo es geht an derselben Stelle.
+    function _umbenennenNeuOeffnen(name) {
+        const alt = root.path
+        const f = surface.item
+        const text = root._rohtextAktiv && rohtext.item ? rohtext.item : f
+        const zeile = text && text.topSourceLine ? text.topSourceLine() : -1
+        const film = !!f && !!f.letGoForRename
+        root._benennt = true
+        if (film) f.letGoForRename()
+        const neu = mediaModel.renameItem(alt, name)
+        root._benennt = false
+        if (!film && root.path === alt && (neu.length === 0 || neu === alt)) return neu.length > 0
+        root.path = neu.length > 0 ? neu : alt
+        //  Der Filter kann die Datei unter dem neuen Namen ausblenden; offen bleibt sie trotzdem.
+        root.currentRow = galleryModel.rowForPath(root.path)
+        if (neu.length > 0) root.displayName = name
+        root._rohtextGeaendert = false
+        root._gerendertGeschrieben = false
+        for (const flaeche of [f, rohtext.item]) {
+            if (flaeche && flaeche.moveTo) { flaeche.moveTo(root.path, zeile); continue }
+            if (!flaeche || !flaeche.hasOwnProperty("source")) continue
+            flaeche.source = root.path
+            if (zeile > 0 && flaeche.showSourceLine) flaeche.showSourceLine(zeile)
+        }
+        return neu.length > 0
     }
 
     function releaseCurrent() {
@@ -573,7 +630,8 @@ FocusScope {
     Rectangle {
         id: topBar
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: root.optionsVisible ? 67 : 36
+        //  Mit so vielen Zeilen Tags, wie es braucht; der Inhalt darunter rueckt ueber `topInset` nach.
+        height: root.optionsVisible ? kopfZeilen.height + 7 : 36
         color: Qt.rgba(0, 0, 0, 0.55)
         opacity: root.barOpacity
         visible: opacity > 0.01 && (!root.immersiveActive || root._barPeek)
@@ -614,11 +672,11 @@ FocusScope {
         }
 
         Column {
-            anchors.fill: parent
+            id: kopfZeilen
+            anchors { left: parent.left; right: parent.right; top: parent.top }
             anchors.leftMargin: 10
             anchors.rightMargin: 10
             anchors.topMargin: 3
-            anchors.bottomMargin: 3
             spacing: 6
 
             Item {
@@ -1006,8 +1064,12 @@ FocusScope {
 
                 TextField {
                     id: nameEdit
+                    objectName: "fileTitle"      // Griff fuer Tests
                     visible: root.optionsVisible
                     width: Math.min(320, Math.max(140, headLeftBar.width - 260))
+                    //  Fest und mit wenig Innenrand: aus der Schrift gerechnet war es hoeher als die Leiste und unten gekappt.
+                    height: 26
+                    topPadding: 2; bottomPadding: 2
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.displayName
                     color: "white"
@@ -1019,10 +1081,25 @@ FocusScope {
                         border.color: nameEdit.activeFocus ? App.themeAccent : "transparent"
                         border.width: 1; radius: 3
                     }
+                    //  Verweigert (belegt, ungespeichert): das Feld bleibt zum Verbessern offen, Esc verwirft.
                     onAccepted: {
-                        var t = text.trim()
-                        if (t.length > 0 && t !== root.displayName)
-                            mediaModel.renameItem(root.path, t)
+                        const t = text.trim()
+                        if (t.length === 0 || t === root.displayName || root._umbenennen(t)) fertig()
+                    }
+                    onFocusChanged: if (!focus) zuruecksetzen()
+                    Keys.onEscapePressed: fertig()
+                    function zuruecksetzen() {
+                        nameEdit.text = Qt.binding(() => root.displayName)
+                        nameEdit.deselect()
+                    }
+                    //  Der Fokus geht dorthin zurueck, wo er vor dem Namensfeld war, sonst an die Kachel.
+                    function fertig() {
+                        const ziel = root._fokusVorher
+                        nameEdit.focus = false
+                        nameEdit.zuruecksetzen()
+                        barTimer.restart()
+                        if (ziel && ziel.visible && ziel.enabled) ziel.forceActiveFocus()
+                        else root.forceActiveFocus()
                     }
                 }
                 }   // ScrollableBar (linke Gruppe der Kopfleiste)
@@ -1034,12 +1111,15 @@ FocusScope {
                 spacing: 12
 
                 Text {
-                    anchors.verticalCenter: parent.verticalCenter
+                    //  Neben der ersten Zeile Tags, auch wenn es mehrere sind.
+                    height: kopfTags.zeile
+                    verticalAlignment: Text.AlignVCenter
                     text: root.dateTime ? Qt.formatDateTime(root.dateTime, "yyyy-MM-dd hh:mm") : ""
                     color: Qt.rgba(1, 1, 1, 0.8); font.pixelSize: 11
                 }
 
                 TagBar {
+                    id: kopfTags
                     width: parent.width - 200
                     filePath: root.path
                 }
@@ -1069,7 +1149,8 @@ FocusScope {
         id: barTimer
         interval: 2800
         running: true
-        onTriggered: root.barOpacity = (root.type === 0) ? 0.0 : 1.0
+        //  Nicht waehrend des Tippens: die Leiste verschwaende samt Namensfeld.
+        onTriggered: root.barOpacity = (root.type === 0 && !nameEdit.activeFocus) ? 0.0 : 1.0
     }
 
     MetadataDateEditor {
@@ -1730,9 +1811,9 @@ FocusScope {
     Shortcut {
         sequence: "Ctrl+R"
         enabled: root.paneActive
-                 && (root._isWebRenderable || root._isMarkdown)
+                 && (root._isWebRenderable || root._hatRohtext)
         onActivated: {
-            if (root._isMarkdown) {
+            if (root._hatRohtext) {
                 root._datevTable = !root._datevTable
             } else {
                 root.releaseCurrent()

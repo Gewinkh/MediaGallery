@@ -166,7 +166,20 @@ Item {
     // Folgt dem Fenster beim Ziehen: das ist Bewegung, anders als ein Zoomschritt.
     onFitScaleChanged: if (root._fitMode) { root.dispScale = root.fitScale; root._moved() }
 
+    //  Umbenennen aus dem Namensfeld: Bild, Zoom und Undo bleiben, nur die Pfade ziehen um.
+    property bool _zieht: false
+    function startRename() { return root.editCtl.startRename() }
+    function endRename(path) {
+        root.editCtl.endRename(path)
+        if (path.length === 0) return
+        img.renamed(path)
+        root._zieht = true
+        root.source = path
+        root._zieht = false
+    }
+
     onSourceChanged: {
+        if (root._zieht) return
         root._heldW = root.natW
         root._heldH = root.natH
         root.holdingOld = root.docReady && root.natW > 0 && root.natH > 0

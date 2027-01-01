@@ -10,15 +10,18 @@
 
 namespace mg::filegroup {
 
-QStringList companions(const QString& file);          // mögliche Namen, ohne Blick auf die Platte
-bool        occupied(const QString& target);          // Datei ODER verwaiste Begleitdatei
+// Mögliche Namen, ohne Blick auf die Platte. `pages`: auch die Seitensicherung eines PDFs, die beim Umbenennen und
+// Löschen mitgeht, beim Verschieben aber nicht.
+QStringList companions(const QString& file, bool pages = false);
+bool        occupied(const QString& target, bool pages = false);   // Datei ODER verwaiste Begleitdatei
+QString     notesOwner(const QString& path);          // Datei zu ihren Notizen oder ihrer Seitensicherung, sonst leer
 QStringList withoutCompanions(const QStringList& paths);
 
 class Transfer {
 public:
     enum class Result { Done, NotRenamable, Failed };
 
-    Transfer(QString from, QString to, bool replace);
+    Transfer(QString from, QString to, bool replace, bool pages = false);
     ~Transfer() { rollback(); }
     Transfer(const Transfer&) = delete;
     Transfer& operator=(const Transfer&) = delete;
@@ -45,7 +48,7 @@ private:
     bool moveByLinks() const;
 
     QString       m_from, m_to;
-    bool          m_replace;
+    bool          m_replace, m_pages;
     QList<Member> m_members;
     QStringList   m_parts;
     QStringList   m_copied;

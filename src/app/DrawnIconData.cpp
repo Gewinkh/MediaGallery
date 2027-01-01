@@ -116,6 +116,22 @@ const char kUndoCurve[] =
         PathSvg { path: "M4 10 L15 10 A5 5 0 0 1 15 20 L8 20" }
     })QML";
 
+#define MG_SPEAKER R"(ShapePath {
+        strokeColor: "black"
+        strokeWidth: 1.5
+        fillColor: "black"
+        joinStyle: ShapePath.RoundJoin
+        PathSvg { path: "M3.5 9.5 L7 9.5 L11.5 5.5 L11.5 18.5 L7 14.5 L3.5 14.5 L3.5 9.5" }
+    })"
+
+const char kVolumeCurve[] =
+    MG_SPEAKER MG_OUTLINE R"QML(
+        PathSvg { path: "M15.2 8.8 A4.5 4.5 0 0 1 15.2 15.2" }
+        PathSvg { path: "M18 6 A8.5 8.5 0 0 1 18 18" }
+    })QML";
+
+const char kVolumeOffCurve[] = MG_SPEAKER;
+
 const char kGearCurve[] = "";
 
 constexpr Stroke s_alignCenter[] = {{4, 6, 20, 6, 2}, {7, 12, 17, 12, 2}, {6, 18, 18, 18, 2}};
@@ -181,6 +197,7 @@ constexpr Stroke s_trash[] = {{3.5, 6.5, 20.5, 6.5, 2}, {9, 3.5, 15, 3.5, 2}, {9
 constexpr Stroke s_undo[] = {{8, 6, 4, 10, 2}, {4, 10, 8, 14, 2}};
 constexpr Stroke s_valignMiddle[] = {{4, 12, 20, 12, 2}, {12, 3, 12, 9, 2}, {9, 6, 12, 3, 2}, {12, 3, 15, 6, 2}, {12, 21, 12, 15, 2}, {9, 18, 12, 21, 2}, {12, 21, 15, 18, 2}};
 constexpr Stroke s_valignTop[] = {{4, 4, 20, 4, 2}, {12, 20, 12, 9, 2}, {8, 13, 12, 9, 2}, {12, 9, 16, 13, 2}};
+constexpr Stroke s_volumeOff[] = {{15.5, 9.5, 20.5, 14.5, 2}, {20.5, 9.5, 15.5, 14.5, 2}};
 constexpr Stroke s_warn[] = {{12, 3.5, 21.5, 20, 2}, {21.5, 20, 2.5, 20, 2}, {2.5, 20, 12, 3.5, 2}, {12, 9.5, 12, 14.5, 2}};
 constexpr Fill f_warn[] = {{11, 16.4, 2, 2, 1, 1}};
 
@@ -242,6 +259,8 @@ const Symbol kSymbols[] = {
     {"undo", s_undo, {}, {}, {}, nullptr, 0.8, 0, kUndoCurve},
     {"valign-middle", s_valignMiddle, {}, {}, {}, nullptr, 0.8, 0, nullptr},
     {"valign-top", s_valignTop, {}, {}, {}, nullptr, 0.8, 0, nullptr},
+    {"volume", {}, {}, {}, {}, nullptr, 0.8, 0, kVolumeCurve},
+    {"volume-off", s_volumeOff, {}, {}, {}, nullptr, 0.8, 0, kVolumeOffCurve},
     {"warn", s_warn, {}, {}, f_warn, nullptr, 0.8, 0, nullptr},
 };
 

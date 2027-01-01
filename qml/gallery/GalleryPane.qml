@@ -689,9 +689,7 @@ Item {
                     const name = mediaModel.undoFileOpName()
                     const n = mediaModel.undoFileOpCount()
                     if (mediaModel.undoFileOp())
-                        pane.statusRequested(App.uiText(App.language, "FileUndoRestored") + name
-                            + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
-                                          .replace("%1", n - 1) : ""))
+                        pane._fileOpDone("FileUndoRestored", name, n, mediaModel.redoFileOpName())
                     else pane._fileOpStopped(name, mediaModel.undoFileOpCount(), "FileUndoNothing")
                 }
             }
@@ -702,9 +700,7 @@ Item {
                     const name = mediaModel.redoFileOpName()
                     const n = mediaModel.redoFileOpCount()
                     if (mediaModel.redoFileOp())
-                        pane.statusRequested(App.uiText(App.language, "FileRedoDeleted") + name
-                            + (n > 1 ? App.uiText(App.language, "FileOpAndMore")
-                                          .replace("%1", n - 1) : ""))
+                        pane._fileOpDone("FileRedoDeleted", name, n, mediaModel.undoFileOpName())
                     else pane._fileOpStopped(name, mediaModel.redoFileOpCount(), "FileRedoNothing")
                 }
             }
@@ -1593,14 +1589,24 @@ Item {
 
     // Liegt noch etwas auf dem Stapel, wurde der Schritt nicht verworfen, sondern verweigert.
     function _fileOpStopped(name, left, nothingKey) {
-        pane.statusRequested(mediaModel.heldByEditor.length > 0
+        pane.statusRequested(mediaModel.refusals.length > 0 ? App.refusalText(mediaModel.refusals)
+            : mediaModel.heldByEditor.length > 0
             ? App.uiText(App.language, "FileHeldByEditor").arg(mediaModel.heldByEditor)
             : left > 0 ? App.uiText(App.language, "DropFailed") + name
                        : App.uiText(App.language, nothingKey))
     }
 
+    // `done` = Name des ausgeführten Schritts; waren davor welche verloren, nennt `refusals` sie.
+    function _fileOpDone(key, name, n, done) {
+        const lost = App.refusalText(mediaModel.refusals)
+        const text = App.uiText(App.language, key) + (lost.length > 0 ? done : name)
+                     + (n > 1 && lost.length === 0 ? App.uiText(App.language, "FileOpAndMore").replace("%1", n - 1) : "")
+        pane.statusRequested(lost.length === 0 ? text : done.length > 0 ? lost + "\n" + text : lost)
+    }
+
     Connections {
         target: mediaModel
+        function onFileActionRefused() { pane.statusRequested(App.refusalText(mediaModel.refusals)) }
         function onFileDateNotWritten(fileName) {
             pane.statusRequested(App.uiText(App.language, "DateNotWrittenToFile")
                                  .arg(fileName))

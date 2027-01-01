@@ -56,7 +56,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 - While you drag, a bar with your bookmarks and the folders currently in the gallery appears at the bottom, and the pointer at the top or bottom edge scrolls, faster the closer it is to the edge and equally fast on every screen
 - **Drag files out** into other programs - always as a copy
 - **Drop files from outside** into the folder under the pointer
-- **Delete** with the `Delete` key or the right-click menu. Files go to the trash; `Ctrl+Z` brings them back together with their tags, category and date. `Enter` confirms, `Esc` cancels
+- **Delete** with the `Delete` key or the right-click menu. Files go to the trash; `Ctrl+Z` brings them back together with their tags, category and date. `Enter` confirms, `Esc` cancels. A file that is still unsaved or busy in an editor is kept and named in the status line; with several files selected, only that one stays. Several files come back as one step, all or none
 
 **Save as PDF from the gallery**
 - Right-click a text, Markdown or table file - or a selection - and choose *Save as PDF*: each file gets its own PDF next to it, never overwriting an existing one
@@ -138,7 +138,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 ## CSV and TSV Files
 
 **Reading**
-- **Opens as a table**; the raw file is one click away (table button or *Document* menu). Light on memory: a file with 100,000 rows needs about 70 MB while open
+- **Opens as a table**; the raw file is one click or `Ctrl+R` away (table button or *Document* menu). Light on memory: a file with 100,000 rows needs about 70 MB while open
 - **Separator and header row are detected** (`;` `,` tab `|`); the footer says what was found
 - **Several tables in one file** (separated by blank lines) get one tab each, with an *All* tab showing the whole file
 - **Row and column numbers** can be switched on in the top bar
@@ -191,7 +191,7 @@ which. Files without an extension such as `LICENSE`, `README`, `Makefile` or
 ## DATEV Files (booking batches)
 - **Recognised by content** (`"EXTF";` / `"DTVF";` at the start), whether named `.csv` or `.txt`
 - **Header summary** on top (format, version, creation time); all header fields fold out below
-- **Bookings as a table**, showing only the columns that contain data; one click shows all 125
+- **Bookings as a table**, showing only the columns that contain data; one click shows all 125. `Ctrl+R` switches to the raw file and back
 - **Totals in the footer**: number of bookings, debit, credit and difference - red when they do not balance. With a filter on, the totals cover only the filtered bookings
 - **Search, sort, filter, hide columns, set column widths and copy a block** work as in the CSV view
 - Works with reduced exports too, as columns are found by their names
@@ -377,7 +377,7 @@ pages change the PDF directly. `Ctrl+Z` undoes them while the file is open.
 ## Files Next to Your Media
 - **The app's own files are hidden by default**: the folder file with tags (`<Folder>.mgstore`), the playlist order of a folder (`<Folder>.mgal`), editor notes and table column widths and formatting (`<file>.mgedit`) and DOCX backups (`.bak`)
 - **Show all files** (*Settings ▸ View ▸ Files*) shows them - and every other file type, with an extension badge
-- **Delete notes or backups** without the file itself: right-click a tile, or *Document* menu for PDFs and images. Goes to the trash; `Ctrl+Z` brings it back
+- **Delete notes or backups** without the file itself: right-click a tile, or *Document* menu for PDFs and images. Goes to the trash; `Ctrl+Z` brings it back. If the file is open, it closes first; with unsaved notes nothing is deleted
 - **Look inside the folder file**: open the `.mgstore` to see all tags, categories and assignments in readable form; *Raw* shows the bytes
 - **Look inside the editor notes** the same way: open the `.mgedit` next to a PDF, image or table to read what is stored there, or the `.mgal` for the playlist order. All of them are shown for reading only
 - Both of these files use the app's own compact format. Files written by older versions still open and are quietly moved to the new form the first time you open them - nothing to do by hand
@@ -386,7 +386,7 @@ pages change the PDF directly. `Ctrl+Z` undoes them while the file is open.
 - **Date**: set a file's date; it is written to the file itself. *Reset* returns to the creation date
 - **Info** (right-click ▸ *Info*): name, type, size, dates and location
 - **Create** (the **+** button): new folder, or an empty PDF, HTML, text or Word file, or an empty file with any name
-- **Rename** from the right-click menu, or in the header in compact mode (`Alt+S`)
+- **Rename** from the right-click menu, or in the header in compact mode (`Alt+S`). Notes and backups are renamed too. In the title bar of an open file, the file stays open under its new name, on Linux and macOS without reloading: position, zoom and undo stay, a video plays on. `Enter` renames, `Esc` discards
 - **Drop a folder** on the window to open it
 - **The folder file follows the folder** when you rename it, also outside the app
 
@@ -421,6 +421,7 @@ The same list, with every shortcut, is in *Settings ▸ General*.
 | Seek video forward / back (fullscreen) | `->` / `<-` |
 | Back to gallery | `Esc` / `Alt+<-` |
 | Edit date | `D` |
+| Preview / source (HTML, Markdown, tables) | `Ctrl+R` |
 | **Text editor** | |
 | Save | `Ctrl+S` |
 | Find & replace / next / previous match | `Ctrl+F` / `Enter` / `Shift+Enter` |

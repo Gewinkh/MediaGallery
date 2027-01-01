@@ -17,6 +17,8 @@ Item {
     property var    tagModel: []
 
     implicitHeight: flow.implicitHeight
+    //  Eine Hoehe fuer Marken, Eingabe und Knopf; die Vorgaben der Bedienelemente ragten aus der Kopfleiste.
+    readonly property int zeile: 24
 
     function refresh() {
         tagModel = filePath.length > 0 ? mediaModel.tagsOfFile(filePath) : []
@@ -40,8 +42,8 @@ Item {
             delegate: Rectangle {
                 id: pill
                 required property var modelData
-                height: 22
-                radius: 11
+                height: bar.zeile
+                radius: height / 2
                 width: pillRow.implicitWidth + 16
                 //  Farbe erst aus dem offenen Ordner, dann aus den aufgeklappten
                 //  Unterordnern: eine Datei von dort trägt ihre eigenen Tags,
@@ -90,11 +92,13 @@ Item {
             TextField {
                 id: input
                 width: 120
+                height: bar.zeile
+                topPadding: 2; bottomPadding: 2
                 placeholderText: "+ Tag"
                 font.pixelSize: 11
                 color: App.themeTextPrimary
                 background: Rectangle {
-                    color: App.themeCard; radius: 11
+                    color: App.themeCard; radius: height / 2
                     border.color: App.themeBorder; border.width: 1
                 }
                 onAccepted: {
@@ -107,6 +111,8 @@ Item {
             ToolButton {
                 text: "\u25BE"
                 width: 26
+                height: bar.zeile
+                padding: 0
                 onClicked: tagMenu.open()
 
                 ThemedMenu {

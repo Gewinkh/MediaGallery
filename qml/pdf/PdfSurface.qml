@@ -389,6 +389,61 @@ Item {
         }
     }
 
+    //  Umbenennen aus dem Namensfeld: das offene Dokument liest ueber seinen Griff weiter, nur die Pfade ziehen um. Kein
+    //  Neuladen, also kein Flackern; Stelle, Zoom, Auswahl, Suche und Undo bleiben unberuehrt.
+    property bool _zieht: false
+    function startRename() { return root.docReady && root.editCtl.startRename() }
+    function endRename(path) {
+        root.editCtl.endRename(path)
+        if (path.length === 0 || path === root.source) return
+        const alt = root.source
+        const key = root._localPath(alt)
+        //  Noch warm von einer frueheren Datei dieses Namens.
+        const fremd = root._pool[path]
+        if (fremd) {
+            root._poolOrder.splice(root._poolOrder.indexOf(path), 1)
+            Viewer.retirePdfDocument(fremd)
+        }
+        const i = root._poolOrder.indexOf(key)
+        if (i >= 0) {
+            root._pool[path] = root._pool[key]
+            delete root._pool[key]
+            root._poolOrder[i] = path
+        }
+        Viewer.renamedPdfDocument(root.doc, key, path)
+        PdfThumbs.renamed(key, path)
+        pdfTextCtl.renamed(path)
+        pdfAudioCtl.renamed(path)
+        root._zieht = true
+        root.source = path
+        root._zieht = false
+    }
+
+    //  Der Ausweg, wo die Datei dafuer geschlossen werden muss: neu geladen, an derselben Stelle. Das Dokument des alten Namens darf nicht warm bleiben:
+    //  unter ihm kann bald eine andere Datei liegen.
+    property bool _umgezogen: false
+    function moveTo(path) {
+        const seite = root._stablePage, teil = root._stableFrac, z = root.zoom, passend = root.fitMode
+        const alt = root.doc
+        for (const k of root._poolOrder.filter((k) => root._pool[k] === alt)) delete root._pool[k]
+        root._poolOrder = root._poolOrder.filter((k) => root._pool[k] !== undefined)
+        root.source = path
+        if (alt && alt !== root.doc) Viewer.retirePdfDocument(alt)
+        root.fitMode = passend
+        root.zoom = z
+        root._savePage = seite
+        root._saveFrac = teil
+        root._reloading = true
+        root._resizing = true               // sperrt updateCurrentPage bis zum Restore
+        root._umgezogen = true
+        if (root.docReady) root._stelleHolen()
+    }
+    function _stelleHolen() {
+        if (!root._umgezogen) return
+        root._umgezogen = false
+        restorePageTimer.restart()
+    }
+
     function _clearPool() {
         for (var k in root._pool) {
             var d = root._pool[k]
@@ -419,6 +474,7 @@ Item {
     }
 
     onSourceChanged: {
+        if (root._zieht) return
         if (source.length > 0) {
             zoomGleiten.stop()
             zoom = 1.0
@@ -428,6 +484,7 @@ Item {
             _stablePage = 0                  // stabile Seite zurücksetzen
             _stableFrac = 0                  // … samt Innerseiten-Anteil
             _resizing = false; _restoring = false
+            _reloading = false; _umgezogen = false
             annotations = []                 // bis der asynchrone Scan zurueckkommt
             clearSelection()                 // evtl. Auswahl des vorherigen PDFs verwerfen
             // Player-Instanz zerstoeren, BEVOR prepare() die Temp-WAVs des alten Dokuments
@@ -468,6 +525,7 @@ Item {
                     // Neuladen nach einer Seitenoperation - restorePageTimer bringt die Stelle zurueck.
                     root._beginWarmup()
                     root._ensurePlanInit()
+                    root._stelleHolen()
                     return
                 }
                 pages.positionViewAtBeginning()

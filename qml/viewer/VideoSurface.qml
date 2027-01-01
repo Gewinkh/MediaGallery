@@ -37,10 +37,54 @@ Item {
         player.source = ""
     }
 
+    //  Umbenennen aus dem Namensfeld: der Spieler liest ueber seinen offenen Griff weiter, Stelle und Zustand bleiben.
+    //  Den neuen Pfad bekommt er, sobald ohnehin von vorn begonnen wird.
+    property bool _zieht: false
+    property bool _alterPfad: false
+    function startRename() { return true }
+    function endRename(path) {
+        if (path.length === 0 || path === root.source) return
+        root._zieht = true
+        root.source = path
+        root._zieht = false
+        root._alterPfad = true
+    }
+
+    //  Wo die Datei dafuer geschlossen werden muss: hergeben, danach neu laden und an derselben Stelle weiter.
+    property int  _weiterBei: -1
+    property bool _lief: false
+    function letGoForRename() {
+        root._weiterBei = player.position
+        root._lief = player.playbackState === MediaPlayer.PlayingState
+        root.release()
+    }
+    function moveTo(path) {
+        root._zieht = true
+        root.source = path
+        root._zieht = false
+        player.source = App.fileUrl(path)
+        if (root._lief) player.play()
+        else            player.pause()
+        root._stelleHolen()
+    }
+    //  `seekable` meldet sich schon waehrend des Ladens; einen Sprung von dort oder vor dem nachgeholten play()/pause()
+    //  verwirft FFmpeg stillschweigend.
+    function _stelleHolen() {
+        if (root._weiterBei < 0 || !player.seekable || player.playbackState === MediaPlayer.StoppedState
+                || (player.mediaStatus !== MediaPlayer.BufferingMedia && player.mediaStatus !== MediaPlayer.BufferedMedia)) return
+        player.position = root._weiterBei
+        root._weiterBei = -1
+    }
+
     function _meldeEnde() { root.playbackFinished() }
 
     function restart() {
-        player.position = 0
+        if (root._alterPfad) {
+            root._alterPfad = false
+            player.source = App.fileUrl(root.source)
+        } else {
+            player.position = 0
+        }
         player.play()
     }
 
@@ -57,6 +101,9 @@ Item {
     }
 
     onSourceChanged: {
+        if (root._zieht) return
+        root._weiterBei = -1
+        root._alterPfad = false
         // `MediaPlayer.source` ist QUrl-typisiert: ein roher String ohne Schema wird relativ zur Basis-URL der
         // Komponente aufgelöst - daher "Attempting to play invalid Qt resource". `App.fileUrl()` kodiert auch Sonderzeichen.
         player.source = source.length > 0 ? App.fileUrl(source) : ""
@@ -78,11 +125,16 @@ Item {
         // Mono-Play: JEDEN Übergang nach Playing melden (auch Resume nach
         // Pause) - andere Wiedergabestellen pausieren sich daraufhin.
         onPlaybackStateChanged: {
+            root._stelleHolen()
             if (playbackState === MediaPlayer.PlayingState)
                 App.announcePlayback(root._playToken)
         }
         // Verzoegert: der Empfaenger tauscht die Quelle, und das nicht im Statuswechsel desselben Players.
-        onMediaStatusChanged: if (mediaStatus === MediaPlayer.EndOfMedia) Qt.callLater(root._meldeEnde)
+        onMediaStatusChanged: {
+            root._stelleHolen()
+            if (mediaStatus === MediaPlayer.EndOfMedia) Qt.callLater(root._meldeEnde)
+        }
+        onSeekableChanged: root._stelleHolen()
     }
 
     VideoOutput {
@@ -236,9 +288,15 @@ Item {
 
             ToolButton {
                 Layout.preferredWidth: 32; Layout.preferredHeight: 36
-                text: audioOut.muted ? "\u{1F507}" : "\u{1F50A}"
-                font.pixelSize: 14
                 onClicked: audioOut.muted = !audioOut.muted
+                contentItem: Item {
+                    DrawnIcon {
+                        anchors.centerIn: parent
+                        name: audioOut.muted ? "volume-off" : "volume"
+                        size: 18
+                        color: "white"
+                    }
+                }
             }
 
             Slider {

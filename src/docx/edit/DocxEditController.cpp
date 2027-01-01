@@ -139,6 +139,20 @@ void DocxEditController::setSource(const QString& s) {
     QThreadPool::globalInstance()->start(new LoadTask(self, path, gen));
 }
 
+bool DocxEditController::startRename() {
+    m_document.setStays(m_ready);
+    return m_ready;
+}
+
+void DocxEditController::endRename(const QString& path) {
+    m_document.setStays(false);
+    if (path.isEmpty() || path == m_source) return;
+    m_source = path;
+    m_doc.setPath(path);
+    m_document.setPath(path);
+    emit sourceChanged();
+}
+
 QString DocxEditController::blockText(int i) const {
     if (i < 0 || i >= m_doc.blocks.size()) return {};
     return m_doc.blocks.at(i).plainText();

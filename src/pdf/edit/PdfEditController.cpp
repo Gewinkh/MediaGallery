@@ -2529,6 +2529,27 @@ void PdfEditController::setDocument(const QString& pathOrUrl) {
     }
 }
 
+bool PdfEditController::startRename() {
+    if (m_docPath.isEmpty() || m_srcPageCount <= 0 || m_pool.activeThreadCount() > 0) return false;
+    m_document.setStays(true);
+    return true;
+}
+
+// Alle Nebendateien leiten ihren Namen von `m_docPath` ab. Mitgezogen hat das Umbenennen alle bis auf die ableitbare
+// Textebenen-Arbeitsdatei.
+void PdfEditController::endRename(const QString& path) {
+    m_document.setStays(false);
+    if (path.isEmpty() || path == m_docPath) return;
+    const QString work = textWorkPath(m_docPath);
+    QFile::remove(previewPath(m_docPath));
+    m_docPath = path;
+    m_document.setPath(path);
+    if (QFile::exists(work) && !QFile::rename(work, textWorkPath(path))) {
+        QFile::remove(work);
+        if (m_textWorkValid) startTextRebuild();
+    }
+}
+
 void PdfEditController::resetTextState() {
     m_textFlush.stop();
     ++m_textOpsGen;                                 // laufenden Neubau verwerfen

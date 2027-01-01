@@ -69,6 +69,9 @@ public:
     Q_INVOKABLE void requestPdfAnnotations(const QString& filePathOrUrl);
     Q_INVOKABLE bool loadPdfDocument(QObject* pdfDocument, const QString& filePathOrUrl);
     Q_INVOKABLE void retirePdfDocument(QObject* pdfDocument);
+    // Dieselbe PDF unter neuem Namen: gelesene Anmerkungen und Sprünge ziehen mit; unter dem alten Namen kann bald eine
+    // andere Datei liegen.
+    Q_INVOKABLE void renamedPdfDocument(QObject* pdfDocument, const QString& from, const QString& to);
     Q_INVOKABLE void requestPdfPageLinks(const QString& filePathOrUrl, int page);
 
     // Schreibt content als PDF neben die Quelle; die Quelldatei bleibt unangetastet.
